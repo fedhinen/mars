@@ -189,6 +189,8 @@ func (m *ActionMenu) Resume() {
 
 func (m *ActionMenu) SetTheme(value theme.Theme) { m.theme = value }
 
+func (m *ActionMenu) isModal() {}
+
 func newPortInput(placeholder, value string, palette theme.Theme) textinput.Model {
 	input := textinput.New()
 	input.Placeholder = placeholder

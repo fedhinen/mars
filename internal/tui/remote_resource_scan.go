@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 
 	"charm.land/bubbles/v2/list"
 	"charm.land/bubbles/v2/spinner"
@@ -13,13 +14,27 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/victorruiz/ssm-manager/internal/aws"
 	"github.com/victorruiz/ssm-manager/internal/cache"
+	appconfig "github.com/victorruiz/ssm-manager/internal/config"
 	"github.com/victorruiz/ssm-manager/internal/ssm"
 	"github.com/victorruiz/ssm-manager/internal/theme"
 )
 
-type resourceItem struct{ resource aws.RemoteResource }
+// configuredService marks resources that come from the config's targets.
+const configuredService = "configurado"
+
+const otherHostLabel = "Otro host…"
+
+// resourceItem is a discovered or configured resource, or (other == true)
+// the entry that opens the manual host form.
+type resourceItem struct {
+	resource aws.RemoteResource
+	other    bool
+}
 
 func (i resourceItem) FilterValue() string {
+	if i.other {
+		return otherHostLabel
+	}
 	return i.resource.Service + " " + i.resource.Name + " " + i.resource.Engine + " " + i.resource.Host
 }
 
@@ -31,6 +46,14 @@ func (d resourceDelegate) Update(tea.Msg, *list.Model) tea.Cmd { return nil }
 func (d resourceDelegate) Render(w io.Writer, m list.Model, index int, raw list.Item) {
 	item, ok := raw.(resourceItem)
 	if !ok {
+		return
+	}
+	if item.other {
+		line := " " + d.theme.Header.Render("▸ "+otherHostLabel)
+		if index == m.Index() {
+			line = d.theme.Selected.Render(line)
+		}
+		fmt.Fprint(w, line)
 		return
 	}
 	resource := item.resource
@@ -62,6 +85,13 @@ type RemoteResourceScan struct {
 	height    int
 	warnings  []string
 	err       string
+	targets   []appconfig.Target
+	// otherForm is the "Otro host…" form: host, remote port and local port.
+	otherForm  bool
+	otherFocus int
+	otherHost  textinput.Model
+	otherPort  textinput.Model
+	otherLocal textinput.Model
 }
 
 func NewRemoteResourceScan(
@@ -72,6 +102,7 @@ func NewRemoteResourceScan(
 	instance aws.Instance,
 	profile string,
 	region string,
+	targets []appconfig.Target,
 ) *RemoteResourceScan {
 	model := list.New([]list.Item{}, resourceDelegate{theme: palette}, 1, 1)
 	model.SetShowTitle(false)
@@ -85,12 +116,22 @@ func NewRemoteResourceScan(
 	model.Styles.Filter.Cursor.Color = palette.Input.GetForeground()
 	model.DisableQuitKeybindings()
 	input := newPortInput("local", "", palette)
+	host := textinput.New()
+	host.Placeholder = "db.internal"
+	host.CharLimit = 253
+	host.SetWidth(40)
+	styles := host.Styles()
+	styles.Focused.Text = palette.Input
+	styles.Focused.Prompt = palette.Input
+	host.SetStyles(styles)
 	return &RemoteResourceScan{
 		ctx: ctx, inventory: inventory, cache: store, theme: palette,
 		instance: instance, profile: profile, region: region, list: model,
-		localPort: input,
-		spinner:   spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(palette.Header)),
-		loading:   true,
+		localPort: input, targets: targets, otherHost: host,
+		otherPort:  newPortInput("remoto", "", palette),
+		otherLocal: newPortInput("= remoto", "", palette),
+		spinner:    spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(palette.Header)),
+		loading:    true,
 	}
 }
 
@@ -103,11 +144,7 @@ func (m *RemoteResourceScan) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case resourcesLoaded:
 		m.loading = false
 		m.warnings = value.result.Warnings
-		items := make([]list.Item, 0, len(value.result.Hosts))
-		for _, resource := range value.result.Hosts {
-			items = append(items, resourceItem{resource: resource})
-		}
-		cmd := m.list.SetItems(items)
+		cmd := m.list.SetItems(m.items(value.result.Hosts))
 		m.suggestPort()
 		return m, cmd
 	case sessionStartFailed:
@@ -121,6 +158,9 @@ func (m *RemoteResourceScan) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = value.Width, value.Height
 		m.list.SetSize(max(1, value.Width-2), max(1, value.Height-4))
 	case tea.KeyPressMsg:
+		if m.otherForm {
+			return m.updateOtherForm(value)
+		}
 		if value.String() == "esc" {
 			if m.list.SettingFilter() {
 				break
@@ -140,6 +180,9 @@ func (m *RemoteResourceScan) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if value.String() == "enter" && !m.list.SettingFilter() {
+			if item, ok := m.list.SelectedItem().(resourceItem); ok && item.other {
+				return m, m.openOtherForm()
+			}
 			return m, m.start()
 		}
 	}
@@ -163,19 +206,35 @@ func (m *RemoteResourceScan) View() tea.View {
 	)
 	body := ""
 	if m.loading {
-		body = m.spinner.View() + " explorando RDS/Aurora, ElastiCache y DocumentDB…"
+		body = m.spinner.View() + " explorando RDS/Aurora, ElastiCache, DocumentDB y Amazon MQ…"
 	} else {
 		header := " tipo          nombre                   engine           endpoint                     puerto"
 		body = lipgloss.JoinVertical(lipgloss.Left, m.theme.Muted.Render(header), m.list.View())
 	}
+	if m.otherForm {
+		body = lipgloss.JoinVertical(
+			lipgloss.Left,
+			m.theme.Header.Render(otherHostLabel),
+			"host:          "+m.otherHost.View(),
+			"puerto remoto: "+m.otherPort.View(),
+			"puerto local:  "+m.otherLocal.View(),
+		)
+	}
 	footer := "puerto local: [ " + m.localPort.View() + " ]  (sugerido = puerto remoto)"
+	if m.otherForm {
+		footer = ""
+	}
 	if len(m.warnings) > 0 {
 		footer += "\n" + m.theme.Warning.Render(fmt.Sprintf("%d consultas AWS fallaron", len(m.warnings)))
 	}
 	if m.err != "" {
 		footer += "\n" + m.theme.Danger.Render(m.err)
 	}
-	footer += "\n" + m.theme.HelpBar.Render("[enter] iniciar forwarding  [tab] editar puerto  [/] filtro  [esc] volver")
+	help := "[enter] iniciar forwarding  [tab] editar puerto  [/] filtro  [esc] volver"
+	if m.otherForm {
+		help = "[enter] iniciar forwarding  [tab] cambiar campo  [esc] volver a la lista"
+	}
+	footer = strings.TrimPrefix(footer+"\n"+m.theme.HelpBar.Render(help), "\n")
 	content := lipgloss.JoinVertical(lipgloss.Left, m.theme.Header.Render(title), body, footer)
 	content = fitBlock(content, max(1, m.width-2))
 	if m.theme.Plain {
@@ -189,16 +248,101 @@ func (m *RemoteResourceScan) SetTheme(value theme.Theme) {
 	m.list.SetDelegate(resourceDelegate{theme: value})
 }
 
+// items lists the discovered resources, then the configured targets, then
+// the "Otro host…" entry.
+func (m *RemoteResourceScan) items(discovered []aws.RemoteResource) []list.Item {
+	items := make([]list.Item, 0, len(discovered)+len(m.targets)+1)
+	for _, resource := range discovered {
+		items = append(items, resourceItem{resource: resource})
+	}
+	for _, target := range m.targets {
+		items = append(items, resourceItem{resource: aws.RemoteResource{
+			Name: target.Name, Service: configuredService, Host: target.Host, Port: target.RemotePort,
+		}})
+	}
+	return append(items, resourceItem{other: true})
+}
+
+func (m *RemoteResourceScan) openOtherForm() tea.Cmd {
+	m.otherForm, m.otherFocus, m.err = true, 0, ""
+	m.focusPort = false
+	m.localPort.Blur()
+	m.otherPort.Blur()
+	m.otherLocal.Blur()
+	return m.otherHost.Focus()
+}
+
+func (m *RemoteResourceScan) otherInputs() []*textinput.Model {
+	return []*textinput.Model{&m.otherHost, &m.otherPort, &m.otherLocal}
+}
+
+func (m *RemoteResourceScan) updateOtherForm(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	inputs := m.otherInputs()
+	switch msg.String() {
+	case "esc":
+		m.otherForm, m.err = false, ""
+		for _, input := range inputs {
+			input.Blur()
+		}
+		return m, nil
+	case "tab", "down", "shift+tab", "up":
+		step := 1
+		if msg.String() == "shift+tab" || msg.String() == "up" {
+			step = len(inputs) - 1
+		}
+		inputs[m.otherFocus].Blur()
+		m.otherFocus = (m.otherFocus + step) % len(inputs)
+		return m, inputs[m.otherFocus].Focus()
+	case "enter":
+		return m, m.startOther()
+	}
+	var cmd tea.Cmd
+	*inputs[m.otherFocus], cmd = inputs[m.otherFocus].Update(msg)
+	return m, cmd
+}
+
+// startOther validates the manual host form. An empty local port reuses the
+// remote port.
+func (m *RemoteResourceScan) startOther() tea.Cmd {
+	host := strings.TrimSpace(m.otherHost.Value())
+	if host == "" || strings.ContainsAny(host, " \t") {
+		m.err = "Escribe un host válido"
+		return nil
+	}
+	remote, err := parsePort(m.otherPort.Value())
+	if err != nil {
+		m.err = "El puerto remoto debe estar entre 1 y 65535"
+		return nil
+	}
+	local := remote
+	if strings.TrimSpace(m.otherLocal.Value()) != "" {
+		if local, err = parsePort(m.otherLocal.Value()); err != nil {
+			m.err = "El puerto local debe estar entre 1 y 65535"
+			return nil
+		}
+	}
+	m.err = ""
+	return m.request(host, remote, local)
+}
+
+func (m *RemoteResourceScan) request(host string, remote, local int) tea.Cmd {
+	spec := ssm.Spec{
+		Type: "remote-host", Profile: m.profile, Region: m.region,
+		InstanceID: m.instance.ID, Host: host, RemotePort: remote, LocalPort: local,
+	}
+	return func() tea.Msg { return sessionRequested{instance: m.instance, spec: spec} }
+}
+
 func (m *RemoteResourceScan) suggestPort() {
 	item, ok := m.list.SelectedItem().(resourceItem)
-	if ok && !m.focusPort {
+	if ok && !item.other && !m.focusPort {
 		m.localPort.SetValue(strconv.Itoa(item.resource.Port))
 	}
 }
 
 func (m *RemoteResourceScan) start() tea.Cmd {
 	item, ok := m.list.SelectedItem().(resourceItem)
-	if !ok {
+	if !ok || item.other {
 		return nil
 	}
 	local, err := parsePort(m.localPort.Value())
@@ -206,13 +350,7 @@ func (m *RemoteResourceScan) start() tea.Cmd {
 		m.err = err.Error()
 		return nil
 	}
-	resource := item.resource
-	spec := ssm.Spec{
-		Type: "remote-host", Profile: m.profile, Region: m.region,
-		InstanceID: m.instance.ID, Host: resource.Host,
-		RemotePort: resource.Port, LocalPort: local,
-	}
-	return func() tea.Msg { return sessionRequested{instance: m.instance, spec: spec} }
+	return m.request(item.resource.Host, item.resource.Port, local)
 }
 
 func (m *RemoteResourceScan) load(refresh bool) tea.Cmd {

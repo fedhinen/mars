@@ -138,6 +138,7 @@ func (a application) runTUI(ctx context.Context, cfg appconfig.Config) error {
 		Inventory: appaws.NewService(client, appaws.DefaultConfigPath()),
 		Sessions:  ssm.NewManager(client), Cache: store, NoColor: a.noColor,
 		Input: a.in, Output: a.out, DryRun: a.dryRun, Events: client.ProcessEvents(),
+		Config: cfg, ConfigPath: a.configPath,
 	})
 }
 
@@ -326,7 +327,7 @@ func (a application) completeRemoteHost(
 func (a application) chooseBookmark(bookmarks []appconfig.Bookmark) (appconfig.Bookmark, error) {
 	labels := make([]string, 0, len(bookmarks))
 	for _, bookmark := range bookmarks {
-		labels = append(labels, bookmarkLabel(bookmark))
+		labels = append(labels, bookmark.Label())
 	}
 	choice, err := a.prompter.Select("Bookmark", labels)
 	if err != nil {
@@ -336,85 +337,9 @@ func (a application) chooseBookmark(bookmarks []appconfig.Bookmark) (appconfig.B
 }
 
 func (a application) runBookmark(ctx context.Context, bookmark appconfig.Bookmark) error {
-	if len(bookmark.Tunnels) > 0 {
-		return a.runBookmarkGroup(ctx, bookmark)
-	}
-	instanceName := bookmark.InstanceName
-	if instanceName == "" {
-		instanceName = bookmark.InstanceID
-	}
-	spec := awscli.SessionSpec{
-		Type:       string(bookmark.Type),
-		Profile:    bookmark.Profile,
-		Region:     bookmark.Region,
-		InstanceID: bookmark.InstanceID,
-		Host:       bookmark.Host,
-		RemotePort: bookmark.RemotePort,
-		LocalPort:  bookmark.LocalPort,
-	}
-	if a.dryRun {
-		command, err := awscli.SessionCommandString(spec)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(a.out, command)
-		return nil
-	}
-	if bookmark.Type != appconfig.SessionTypeShell {
-		if err := ssm.CheckLocalPort(bookmark.LocalPort); err != nil {
-			return err
-		}
-	}
-	fmt.Fprintf(a.out, "\nStarting %s through %s...\n", bookmark.Type, instanceName)
-
-	switch bookmark.Type {
-	case appconfig.SessionTypeShell:
-		return a.client.Shell(ctx, bookmark.Profile, bookmark.Region, bookmark.InstanceID)
-	case appconfig.SessionTypeForward:
-		return a.client.Forward(
-			ctx,
-			bookmark.Profile,
-			bookmark.Region,
-			bookmark.InstanceID,
-			bookmark.RemotePort,
-			bookmark.LocalPort,
-		)
-	case appconfig.SessionTypeRemoteHost:
-		fmt.Fprintf(
-			a.out,
-			"Forwarding localhost:%d to %s:%d\n",
-			bookmark.LocalPort,
-			bookmark.Host,
-			bookmark.RemotePort,
-		)
-		return a.client.ForwardHost(
-			ctx,
-			bookmark.Profile,
-			bookmark.Region,
-			bookmark.InstanceID,
-			bookmark.Host,
-			bookmark.RemotePort,
-			bookmark.LocalPort,
-		)
-	default:
-		return fmt.Errorf("unsupported session type %q", bookmark.Type)
-	}
-}
-
-func (a application) runBookmarkGroup(ctx context.Context, bookmark appconfig.Bookmark) error {
-	specs := make([]awscli.SessionSpec, 0, len(bookmark.Tunnels))
-	seenPorts := map[int]struct{}{}
-	for _, tunnel := range bookmark.Tunnels {
-		if _, duplicate := seenPorts[tunnel.LocalPort]; duplicate {
-			return fmt.Errorf("local port %d is repeated in bookmark %q", tunnel.LocalPort, bookmark.Name)
-		}
-		seenPorts[tunnel.LocalPort] = struct{}{}
-		spec := awscli.SessionSpec{
-			Type: string(tunnel.Type), Profile: bookmark.Profile, Region: bookmark.Region,
-			InstanceID: bookmark.InstanceID, Host: tunnel.Host,
-			RemotePort: tunnel.RemotePort, LocalPort: tunnel.LocalPort,
-		}
-		specs = append(specs, spec)
+	specs, err := ssm.SpecsFromBookmark(bookmark)
+	if err != nil {
+		return err
 	}
 	if a.dryRun {
 		for _, spec := range specs {
@@ -426,6 +351,37 @@ func (a application) runBookmarkGroup(ctx context.Context, bookmark appconfig.Bo
 		}
 		return nil
 	}
+	if len(bookmark.Tunnels) > 0 {
+		return a.runBookmarkGroup(ctx, specs)
+	}
+	spec := specs[0]
+	instanceName := bookmark.InstanceName
+	if instanceName == "" {
+		instanceName = bookmark.InstanceID
+	}
+	if bookmark.Type != appconfig.SessionTypeShell {
+		if err := ssm.CheckLocalPort(spec.LocalPort); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(a.out, "\nStarting %s through %s...\n", bookmark.Type, instanceName)
+
+	switch bookmark.Type {
+	case appconfig.SessionTypeShell:
+		return a.client.Shell(ctx, spec.Profile, spec.Region, spec.InstanceID)
+	case appconfig.SessionTypeForward:
+		return a.client.Forward(ctx, spec.Profile, spec.Region, spec.InstanceID, spec.RemotePort, spec.LocalPort)
+	case appconfig.SessionTypeRemoteHost:
+		fmt.Fprintf(a.out, "Forwarding localhost:%d to %s:%d\n", spec.LocalPort, spec.Host, spec.RemotePort)
+		return a.client.ForwardHost(
+			ctx, spec.Profile, spec.Region, spec.InstanceID, spec.Host, spec.RemotePort, spec.LocalPort,
+		)
+	default:
+		return fmt.Errorf("unsupported session type %q", bookmark.Type)
+	}
+}
+
+func (a application) runBookmarkGroup(ctx context.Context, specs []ssm.Spec) error {
 	for _, spec := range specs {
 		if err := ssm.CheckLocalPort(spec.LocalPort); err != nil {
 			return err
@@ -464,36 +420,6 @@ func (a application) runBookmarkGroup(ctx context.Context, bookmark appconfig.Bo
 		}
 	}
 	return nil
-}
-
-func bookmarkLabel(bookmark appconfig.Bookmark) string {
-	instance := bookmark.InstanceName
-	if instance == "" {
-		instance = bookmark.InstanceID
-	}
-	switch bookmark.Type {
-	case appconfig.SessionTypeShell:
-		return fmt.Sprintf("%-20s shell         %s", bookmark.Name, instance)
-	case appconfig.SessionTypeForward:
-		return fmt.Sprintf(
-			"%-20s port-forward  localhost:%d -> %s:%d",
-			bookmark.Name,
-			bookmark.LocalPort,
-			instance,
-			bookmark.RemotePort,
-		)
-	case appconfig.SessionTypeRemoteHost:
-		return fmt.Sprintf(
-			"%-20s remote-host   localhost:%d -> %s:%d via %s",
-			bookmark.Name,
-			bookmark.LocalPort,
-			bookmark.Host,
-			bookmark.RemotePort,
-			instance,
-		)
-	default:
-		return bookmark.Name
-	}
 }
 
 func filterInstances(instances []awscli.Instance, filter string) []awscli.Instance {

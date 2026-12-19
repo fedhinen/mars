@@ -67,8 +67,13 @@ func (m *ProfileSelect) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.list.SetSize(max(1, value.Width), max(1, value.Height))
 	case tea.KeyPressMsg:
-		if value.String() == "esc" || value.String() == "q" {
+		if value.String() == "q" {
 			return m, tea.Quit
+		}
+		// Root quits when ProfileSelect is the base view and returns to the
+		// home view when it was opened from there.
+		if value.String() == "esc" && !m.list.SettingFilter() && !m.list.IsFiltered() {
+			return m, func() tea.Msg { return popRequested{} }
 		}
 		if value.String() == "enter" && !m.list.SettingFilter() {
 			if selected, ok := m.list.SelectedItem().(profileItem); ok {

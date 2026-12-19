@@ -5,6 +5,7 @@ import (
 
 	"github.com/victorruiz/ssm-manager/internal/aws"
 	"github.com/victorruiz/ssm-manager/internal/awscli"
+	appconfig "github.com/victorruiz/ssm-manager/internal/config"
 	"github.com/victorruiz/ssm-manager/internal/ssm"
 )
 
@@ -37,14 +38,33 @@ type localForwardRequested aws.Instance
 type remoteScanRequested aws.Instance
 type popRequested struct{}
 
+// exploreRequested opens the AWS profile explorer from the home view.
+type exploreRequested struct{}
+
+// bookmarkRequested launches every session of a configured bookmark.
+type bookmarkRequested appconfig.Bookmark
+
+// sessionRequested asks Root to start one session. label, when set, names
+// the session in the panel instead of the instance (e.g. "stack/db").
+// bookmarkSaveRequested asks Root to append a named bookmark to the config.
+type bookmarkSaveRequested appconfig.Bookmark
+
+// bookmarkSaved reports the result of writing a bookmark to the config file.
+type bookmarkSaved struct {
+	bookmark appconfig.Bookmark
+	err      error
+}
+
 type sessionRequested struct {
 	instance aws.Instance
 	spec     ssm.Spec
+	label    string
 }
 
 type sessionStarted struct {
 	instance aws.Instance
 	session  ssm.Session
+	label    string
 	err      error
 }
 

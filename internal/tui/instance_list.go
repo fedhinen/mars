@@ -220,6 +220,10 @@ func (m *InstanceList) SetSize(width, height int) {
 	m.list.SetSize(contentWidth, max(1, listHeight))
 }
 
+// Filtering reports whether the user is typing a filter, so global shortcuts
+// stay out of the way.
+func (m *InstanceList) Filtering() bool { return m.list.SettingFilter() }
+
 func (m *InstanceList) selected() (aws.Instance, bool) {
 	item, ok := m.list.SelectedItem().(instanceItem)
 	return item.instance, ok

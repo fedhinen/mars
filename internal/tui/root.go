@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,6 +67,10 @@ type Options struct {
 	Output    io.Writer
 	Env       []string
 	DryRun    bool
+	// Config holds the loaded bookmarks and targets; ConfigPath is where new
+	// bookmarks are saved.
+	Config     appconfig.Config
+	ConfigPath string
 	// Events streams external-process progress (AWS SSO login) to the status
 	// line. A nil channel disables it.
 	Events <-chan awscli.ProcessEvent
@@ -81,9 +86,14 @@ const (
 
 const maxStatusLines = 2
 
+// maxMultilineStatus caps a multi-line status (several dry-run commands).
+const maxMultilineStatus = 8
+
 type status struct {
 	text  string
 	level statusLevel
+	// maxLines overrides maxStatusLines when positive.
+	maxLines int
 }
 
 type Root struct {
@@ -108,17 +118,21 @@ type Root struct {
 	events       <-chan awscli.ProcessEvent
 	now          time.Time
 	stopping     map[string]bool
-	starting     bool
+	// starting counts sessions requested but not yet reported by
+	// sessionStarted; new requests are ignored while it is positive.
+	starting   int
+	nextID     int
+	cfg        appconfig.Config
+	configPath string
 }
 
 // Run preserves the public entrypoint while routing presentation through the
-// new aws and ssm core boundaries. config/configPath remain accepted for CLI
-// compatibility; bookmarks and history continue to be handled by plain mode.
+// new aws and ssm core boundaries.
 func Run(
 	ctx context.Context,
 	client legacyClient,
-	_ appconfig.Config,
-	_ string,
+	cfg appconfig.Config,
+	configPath string,
 	dryRun bool,
 	in io.Reader,
 	out io.Writer,
@@ -130,6 +144,7 @@ func Run(
 	return RunWithOptions(ctx, Options{
 		Inventory: inventoryAdapter{client: client}, Sessions: ssm.NewManager(client),
 		Cache: store, Input: in, Output: out, Env: os.Environ(), DryRun: dryRun,
+		Config: cfg, ConfigPath: configPath,
 	})
 }
 
@@ -155,11 +170,15 @@ func NewRoot(ctx context.Context, options Options) *Root {
 		ctx: ctx, inventory: options.Inventory, sessions: options.Sessions,
 		cache: options.Cache, env: options.Env, output: options.Output, noColor: options.NoColor,
 		dryRun: options.DryRun, dark: true, now: time.Now(), stopping: map[string]bool{},
-		events: options.Events,
+		events: options.Events, cfg: options.Config, configPath: options.ConfigPath,
 	}
 	root.theme = theme.New(options.Output, options.Env, options.NoColor, root.dark)
 	root.panel = NewSessionsPanel(root.theme)
-	root.stack = []tea.Model{NewProfileSelect(ctx, options.Inventory, root.theme)}
+	if len(options.Config.Bookmarks) > 0 {
+		root.stack = []tea.Model{NewHomeView(root.theme, options.Config.Bookmarks)}
+	} else {
+		root.stack = []tea.Model{NewProfileSelect(ctx, options.Inventory, root.theme)}
+	}
 	return root
 }
 
@@ -180,17 +199,22 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if value.String() == "ctrl+c" {
 			return r, tea.Quit
 		}
-		if r.isInstanceTop() && value.String() == "tab" {
+		if !r.isPanelHostTop() || r.topFiltering() {
+			break
+		}
+		if value.String() == "tab" {
 			r.panelVisible = !r.panelVisible
 			return r, nil
 		}
-		if r.isInstanceTop() && value.String() == "R" && !r.top().(*InstanceList).list.SettingFilter() {
+		if r.isInstanceTop() && value.String() == "R" {
 			return r, r.changeRegion()
 		}
-		if r.panelVisible && r.isInstanceTop() {
+		if r.panelVisible {
 			switch value.String() {
 			case "x":
 				return r, r.killSelected()
+			case "b":
+				return r, r.openBookmarkInput()
 			case "j", "down", "k", "up":
 				r.panel, _ = r.panel.Update(value)
 				return r, nil
@@ -221,33 +245,63 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case remoteScanRequested:
 		return r, r.push(NewRemoteResourceScan(
 			r.ctx, r.inventory, r.cache, r.theme, aws.Instance(value), r.profile.Name, r.region,
+			r.cfg.TargetsFor(r.profile.Name, r.region),
 		))
 	case popRequested:
 		return r, r.pop()
-	case sessionRequested:
-		if r.starting {
+	case bookmarkSaveRequested:
+		r.pop()
+		bookmark := appconfig.Bookmark(value)
+		path := r.configPath
+		r.setStatus(statusInfo, "guardando bookmark…")
+		return r, func() tea.Msg {
+			return bookmarkSaved{bookmark: bookmark, err: appconfig.AppendBookmark(path, bookmark)}
+		}
+	case bookmarkSaved:
+		if value.err != nil {
+			r.setStatus(statusError, "no se pudo guardar el bookmark: "+value.err.Error())
 			return r, nil
 		}
-		r.starting = true
-		cmd := r.startSession(value)
-		if r.dryRun {
-			r.starting = false
+		r.addBookmark(value.bookmark)
+		r.setStatus(statusSuccess, fmt.Sprintf("bookmark %q guardado en %s", value.bookmark.Name, r.configPath))
+		return r, nil
+	case exploreRequested:
+		return r, r.push(NewProfileSelect(r.ctx, r.inventory, r.theme))
+	case bookmarkRequested:
+		if r.starting > 0 {
+			return r, nil
 		}
-		return r, cmd
+		requests, err := bookmarkRequests(appconfig.Bookmark(value))
+		if err != nil {
+			r.setStatus(statusError, err.Error())
+			return r, nil
+		}
+		return r, r.launch(requests)
+	case sessionRequested:
+		if r.starting > 0 {
+			return r, nil
+		}
+		return r, r.launch([]sessionRequested{value})
 	case sessionStarted:
-		r.starting = false
+		r.starting = max(0, r.starting-1)
 		if value.err != nil {
-			r.setStatus(statusError, value.err.Error())
+			message := value.err.Error()
+			if value.label != "" {
+				message = value.label + ": " + message
+			}
+			r.setStatus(statusError, message)
 			top, cmd := r.top().Update(sessionStartFailed{err: value.err})
 			r.stack[len(r.stack)-1] = top
 			return r, cmd
 		}
-		r.panel.Add(value.session, displayInstance(value.instance))
+		r.panel.Add(value.session, displayInstance(value.instance), value.label)
 		r.panelVisible = true
-		r.setStatus(statusSuccess, fmt.Sprintf("sesión iniciada (PID %d)", value.session.PID))
-		for !r.isInstanceTop() && len(r.stack) > 1 {
-			r.pop()
+		started := "sesión iniciada"
+		if value.label != "" {
+			started += ": " + value.label
 		}
+		r.setStatus(statusSuccess, fmt.Sprintf("%s (PID %d)", started, value.session.PID))
+		r.popToPanelHost()
 		return r, waitSession(value.session)
 	case sessionFinished:
 		r.sessions.Forget(value.id)
@@ -297,11 +351,11 @@ func (r *Root) render() string {
 	}
 	r.layoutViews()
 	baseIndex := len(r.stack) - 1
-	if _, modal := r.stack[baseIndex].(*ActionMenu); modal && baseIndex > 0 {
+	if _, modal := r.stack[baseIndex].(modalView); modal && baseIndex > 0 {
 		baseIndex--
 	}
 	base := r.stack[baseIndex].View().Content
-	if r.panelVisible && r.isInstanceAt(baseIndex) {
+	if r.panelVisible && r.isPanelHostAt(baseIndex) {
 		base = lipgloss.JoinVertical(lipgloss.Left, base, r.panel.View().Content)
 	}
 	if len(r.stack)-1 != baseIndex {
@@ -318,6 +372,12 @@ func (r *Root) setStatus(level statusLevel, text string) {
 	r.status = status{text: text, level: level}
 }
 
+// setMultilineStatus keeps the explicit line breaks of text and allows up to
+// maxMultilineStatus lines.
+func (r *Root) setMultilineStatus(level statusLevel, text string) {
+	r.status = status{text: text, level: level, maxLines: maxMultilineStatus}
+}
+
 // renderStatus wraps the status to the terminal width, keeps at most
 // maxStatusLines lines and colors it by level.
 func (r *Root) renderStatus() string {
@@ -329,10 +389,17 @@ func (r *Root) renderStatus() string {
 	if width <= 0 {
 		width = minimumWidth
 	}
+	limit := maxStatusLines
+	if r.status.maxLines > 0 {
+		limit = r.status.maxLines
+		if r.height > 0 {
+			limit = max(maxStatusLines, min(limit, r.height/3))
+		}
+	}
 	lines := strings.Split(ansi.Wrap(text, width, ""), "\n")
-	if len(lines) > maxStatusLines {
-		lines = lines[:maxStatusLines]
-		lines[maxStatusLines-1] = ansi.Truncate(lines[maxStatusLines-1], width-1, "") + "…"
+	if len(lines) > limit {
+		lines = lines[:limit]
+		lines[limit-1] = ansi.Truncate(lines[limit-1], width-1, "") + "…"
 	}
 	block := fitBlock(strings.Join(lines, "\n"), width)
 	style := r.theme.Muted
@@ -404,9 +471,8 @@ func (r *Root) layoutViews() {
 	if line := r.renderStatus(); line != "" {
 		statusHeight = lipgloss.Height(line)
 	}
-	if r.isInstanceTop() {
-		instances := r.top().(*InstanceList)
-		instances.SetSize(r.width, max(1, r.height-panelHeight-statusHeight))
+	if host, ok := r.top().(panelHost); ok {
+		host.SetSize(r.width, max(1, r.height-panelHeight-statusHeight))
 	}
 }
 
@@ -441,39 +507,107 @@ func (r *Root) rethemeViews() {
 	r.panel.SetTheme(r.theme)
 }
 
-func (r *Root) isInstanceTop() bool { return r.isInstanceAt(len(r.stack) - 1) }
-func (r *Root) isInstanceAt(index int) bool {
-	_, ok := r.stack[index].(*InstanceList)
+// panelHost views show the sessions panel below them and are resized to
+// leave room for it.
+type panelHost interface{ SetSize(width, height int) }
+
+// modalView views are drawn as a dialog over the view below them.
+type modalView interface{ isModal() }
+
+// filterable views report when the user is typing a filter, so Root does not
+// steal keys meant for it.
+type filterable interface{ Filtering() bool }
+
+func (r *Root) isInstanceTop() bool {
+	_, ok := r.top().(*InstanceList)
 	return ok
 }
 
-func (r *Root) startSession(request sessionRequested) tea.Cmd {
+func (r *Root) isPanelHostTop() bool { return r.isPanelHostAt(len(r.stack) - 1) }
+func (r *Root) isPanelHostAt(index int) bool {
+	_, ok := r.stack[index].(panelHost)
+	return ok
+}
+
+func (r *Root) topFiltering() bool {
+	view, ok := r.top().(filterable)
+	return ok && view.Filtering()
+}
+
+// popToPanelHost closes dialogs and pickers until a view that hosts the
+// sessions panel is on top (or only the base view remains).
+func (r *Root) popToPanelHost() {
+	for !r.isPanelHostTop() && len(r.stack) > 1 {
+		r.pop()
+	}
+}
+
+// bookmarkRequests turns a bookmark into one session request per spec. Each
+// tunnel is labeled "bookmark/tunnel"; a simple bookmark uses its own name.
+func bookmarkRequests(bookmark appconfig.Bookmark) ([]sessionRequested, error) {
+	specs, err := ssm.SpecsFromBookmark(bookmark)
+	if err != nil {
+		return nil, err
+	}
+	instance := aws.Instance{ID: bookmark.InstanceID, Name: bookmark.InstanceName}
+	requests := make([]sessionRequested, 0, len(specs))
+	for index, spec := range specs {
+		label := bookmark.Name
+		if len(bookmark.Tunnels) > 0 {
+			tunnel := bookmark.Tunnels[index]
+			name := tunnel.Name
+			if name == "" {
+				name = strconv.Itoa(tunnel.LocalPort)
+			}
+			label = bookmark.Name + "/" + name
+		}
+		requests = append(requests, sessionRequested{instance: instance, spec: spec, label: label})
+	}
+	return requests, nil
+}
+
+// launch starts every request in parallel. In dry-run it only shows the
+// commands. A shell request takes over the terminal through tea.ExecProcess;
+// a shell is always launched alone.
+func (r *Root) launch(requests []sessionRequested) tea.Cmd {
 	if r.dryRun {
-		command, err := awscli.SessionCommandString(request.spec)
-		if err != nil {
-			r.setStatus(statusError, err.Error())
-		} else {
-			r.setStatus(statusInfo, "dry-run: "+command)
+		commands := make([]string, 0, len(requests))
+		for _, request := range requests {
+			command, err := awscli.SessionCommandString(request.spec)
+			if err != nil {
+				r.setStatus(statusError, err.Error())
+				return nil
+			}
+			commands = append(commands, command)
 		}
-		for !r.isInstanceTop() && len(r.stack) > 1 {
-			r.pop()
-		}
+		r.setMultilineStatus(statusInfo, "dry-run: "+strings.Join(commands, "\n"))
+		r.popToPanelHost()
 		return nil
 	}
-	if request.spec.Type == "shell" {
-		command, err := r.sessions.ShellCommand(r.ctx, request.spec)
-		if err != nil {
-			return func() tea.Msg { return sessionStarted{instance: request.instance, err: err} }
+	cmds := make([]tea.Cmd, 0, len(requests))
+	for _, request := range requests {
+		if request.spec.Type == "shell" {
+			command, err := r.sessions.ShellCommand(r.ctx, request.spec)
+			if err != nil {
+				r.starting++
+				cmds = append(cmds, func() tea.Msg {
+					return sessionStarted{instance: request.instance, label: request.label, err: err}
+				})
+				continue
+			}
+			r.popToPanelHost()
+			cmds = append(cmds, tea.ExecProcess(command, func(err error) tea.Msg { return shellFinished{err: err} }))
+			continue
 		}
-		r.starting = false
-		r.pop()
-		return tea.ExecProcess(command, func(err error) tea.Msg { return shellFinished{err: err} })
+		r.starting++
+		r.nextID++
+		id := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(r.nextID)
+		cmds = append(cmds, func() tea.Msg {
+			session, err := r.sessions.Start(r.ctx, id, request.spec)
+			return sessionStarted{instance: request.instance, session: session, label: request.label, err: err}
+		})
 	}
-	id := strconv.FormatInt(time.Now().UnixNano(), 36)
-	return func() tea.Msg {
-		session, err := r.sessions.Start(r.ctx, id, request.spec)
-		return sessionStarted{instance: request.instance, session: session, err: err}
-	}
+	return tea.Batch(cmds...)
 }
 
 func (r *Root) killSelected() tea.Cmd {
@@ -500,6 +634,39 @@ func (r *Root) killSelected() tea.Cmd {
 		}
 		return sessionKilled{id: id}
 	}
+}
+
+// openBookmarkInput opens the modal that saves the selected panel session.
+func (r *Root) openBookmarkInput() tea.Cmd {
+	session, instanceName, ok := r.panel.Selected()
+	if !ok {
+		return nil
+	}
+	if r.configPath == "" {
+		r.setStatus(statusError, "no hay archivo de configuración para guardar bookmarks")
+		return nil
+	}
+	validate := func(bookmark appconfig.Bookmark) error {
+		cfg := r.cfg
+		cfg.Bookmarks = slices.Clone(r.cfg.Bookmarks)
+		return cfg.AddBookmark(bookmark)
+	}
+	return r.push(NewBookmarkNameInput(r.theme, session, instanceName, validate))
+}
+
+// addBookmark records a saved bookmark in memory and shows it in the home
+// view, creating the home view below the current stack if there was none.
+func (r *Root) addBookmark(bookmark appconfig.Bookmark) {
+	r.cfg.Bookmarks = append(slices.Clone(r.cfg.Bookmarks), bookmark)
+	if home, ok := r.stack[0].(*HomeView); ok {
+		home.SetBookmarks(r.cfg.Bookmarks)
+		return
+	}
+	home := NewHomeView(r.theme, r.cfg.Bookmarks)
+	if r.width > 0 {
+		home.SetSize(r.width, r.height)
+	}
+	r.stack = append([]tea.Model{home}, r.stack...)
 }
 
 func (r *Root) changeRegion() tea.Cmd {

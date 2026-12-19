@@ -123,7 +123,7 @@ func TestRegionShortcutReplacesInstanceListAndForcesRefresh(t *testing.T) {
 func TestKilledSessionIsRemovedFromPanelImmediately(t *testing.T) {
 	t.Parallel()
 	root := newTestRoot(t)
-	root.panel.Add(ssm.Session{ID: "session-1"}, "web")
+	root.panel.Add(ssm.Session{ID: "session-1"}, "web", "")
 	root.Update(sessionKilled{id: "session-1"})
 	if got := root.panel.SelectedID(); got != "" {
 		t.Fatalf("selected session = %q, want no selected session", got)
@@ -305,7 +305,7 @@ func TestCorruptResourceCacheFallsBackToAWS(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance := aws.Instance{ID: "i-1", VPCID: "vpc-1", SSMAvailable: true}
-	scan := NewRemoteResourceScan(context.Background(), inventory, store, newTestRoot(t).theme, instance, "prod", "us-east-1")
+	scan := NewRemoteResourceScan(context.Background(), inventory, store, newTestRoot(t).theme, instance, "prod", "us-east-1", nil)
 	msg, ok := scan.load(false)().(resourcesLoaded)
 	if !ok {
 		t.Fatal("load did not return resourcesLoaded")
@@ -361,12 +361,12 @@ func TestActionMenuRecoversFromSessionStartError(t *testing.T) {
 	root := newTestRoot(t)
 	menu := openActionMenu(t, root)
 	menu.pending = true
-	root.starting = true
+	root.starting = 1
 	root.Update(sessionStarted{err: errors.New("boom")})
 	if menu.pending {
 		t.Fatal("menu still pending after session start error")
 	}
-	if root.starting {
+	if root.starting != 0 {
 		t.Fatal("root still starting after session start error")
 	}
 	if !strings.Contains(menu.View().Content, "boom") {

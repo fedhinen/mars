@@ -46,40 +46,6 @@ func TestIsInteractiveTerminal(t *testing.T) {
 	}
 }
 
-func TestBookmarkLabel(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		bookmark appconfig.Bookmark
-		contains string
-	}{
-		{
-			name: "shell",
-			bookmark: appconfig.Bookmark{
-				Name: "api", Type: appconfig.SessionTypeShell, InstanceName: "api-dev",
-			},
-			contains: "api-dev",
-		},
-		{
-			name: "remote host",
-			bookmark: appconfig.Bookmark{
-				Name: "orders", Type: appconfig.SessionTypeRemoteHost,
-				InstanceName: "bastion", Host: "db.internal", RemotePort: 5432, LocalPort: 15432,
-			},
-			contains: "localhost:15432 -> db.internal:5432 via bastion",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := bookmarkLabel(tt.bookmark); !strings.Contains(got, tt.contains) {
-				t.Errorf("bookmarkLabel() = %q, want to contain %q", got, tt.contains)
-			}
-		})
-	}
-}
-
 func TestApplicationRunBookmarkDryRun(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer

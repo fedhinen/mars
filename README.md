@@ -37,14 +37,22 @@ Interactive terminals use a drill-down view stack: profile, optional region,
 instances, action overlay, and remote-resource scan. AWS requests run in the
 background and the UI remains responsive.
 
+When the configuration contains bookmarks, the TUI opens on a home view that
+lists them below an "Explorar perfiles AWS…" entry. `Enter` on a bookmark
+starts it; a bookmark with `tunnels` starts every tunnel in parallel and each
+one appears in the sessions panel as `bookmark/tunnel`. `Enter` on the explore
+entry opens the profile selector, and `Esc` there returns to the home view.
+Without bookmarks the TUI opens directly on the profile selector.
+
 - `j`/`k` or up/down moves the current selection; `Enter` selects
 - `Esc` pops the current view
-- `/` starts fuzzy filtering without disabling the other instance shortcuts
+- `/` starts fuzzy filtering; global shortcuts are ignored while typing a filter
 - `p` opens direct port forwarding; `r` scans remote resources
-- `Tab` toggles the active-session split without replacing the current view
+- `Tab` toggles the active-session split in the home view and the instance list
 - `x` kills the selected session while that split is visible
+- `b` saves the selected session as a bookmark while that split is visible
 - `Ctrl+R` bypasses the cache and refreshes the current inventory
-- `q` exits from the instance list
+- `q` exits from the home view, profile selector, or instance list
 
 The theme follows the terminal's light/dark background and detected color
 profile, degrading from TrueColor to ANSI. `NO_COLOR`, `--no-color`, and
@@ -61,9 +69,12 @@ then start one of:
 2. Port forwarding to the selected instance
 3. Port forwarding through the instance to a remote host
 
-Instances can be filtered by Name tag, instance ID, or private IP. Every session
-is added to persistent history. Bookmarks are created explicitly from that
-history instead of being prompted when a session closes.
+Instances can be filtered by Name tag, instance ID, or private IP.
+
+To keep a session for later, show the sessions panel, select it, and press `b`.
+The dialog suggests a name (`<instance>-<type>-<local port>`), rejects names
+that are already taken, and appends the bookmark to the configuration file. It
+then appears in the home view.
 
 ## Remote-host discovery
 
@@ -72,10 +83,13 @@ Remote-host forwarding combines three sources in a single selector:
 - Resources discovered in the EC2 instance's VPC: RDS/Aurora instances and
   clusters, DocumentDB, ElastiCache, and Amazon MQ protocol and web-console
   endpoints
-- Manually configured `targets`
-- An arbitrary host and port entered interactively
+- Manually configured `targets` that match the current profile and region,
+  listed after the discovered resources with the type `configurado`
+- An arbitrary host and port entered interactively ("Otro host…", the last
+  entry); an empty local port reuses the remote port
 
-The discovered endpoint supplies its remote port; only the local port is asked.
+The discovered endpoint or target supplies its remote port; only the local port
+is asked.
 VPC filtering reduces irrelevant results but does not validate security groups,
 DNS, routes, or actual network connectivity.
 
@@ -90,9 +104,10 @@ See `config.example.yaml` for the complete format. The default location is:
 - macOS: `~/Library/Application Support/ssm-manager/config.yaml`
 - Linux: `~/.config/ssm-manager/config.yaml`
 
-Use `--config path/to/config.yaml` to load another file. The CLI creates the
-parent directory and writes the file with mode `0600` when saving a bookmark.
-Existing manual targets are preserved.
+Use `--config path/to/config.yaml` to load another file. When the TUI saves a
+bookmark it creates the file and its parent directory if needed, writes it
+atomically with mode `0600`, and only appends the new entry to the `bookmarks`
+list: comments, blank lines, and every other setting are kept as they were.
 
 Targets with an empty `profile` or `region` apply to every profile or region.
 Bookmarks support `shell`, `port-forward`, and `remote-host` session types.
@@ -102,7 +117,7 @@ panel. See `config.example.yaml` for the format.
 
 Use `--dry-run` to print (plain mode) or preview (TUI) the exact shell-safe AWS
 CLI command without starting a session. This also previews every command in a
-multi-tunnel bookmark.
+multi-tunnel bookmark; the TUI lists them one per line in the status area.
 
 Instance and remote-resource responses are cached under the user's cache
 directory. Set the lifetime with `--cache-ttl` (default `5m`) and use `Ctrl+R`

@@ -1,3 +1,5 @@
+# Targets are offered as remote hosts in the TUI resource scan ("configurado")
+# and in plain mode. An empty profile or region matches every profile/region.
 targets:
   - name: orders-postgres
     profile: development
@@ -11,8 +13,10 @@ targets:
     host: redis.example.cache.amazonaws.com
     remote_port: 6379
 
-# Bookmarks are normally created after a dynamic session ends. They can also be
-# declared manually.
+# Bookmarks appear in the TUI home view; press Enter on one to start it. Save
+# an active session as a bookmark with `b` in the sessions panel: the new entry
+# is appended to this list and the rest of the file, comments included, is left
+# untouched. Bookmarks can also be declared manually.
 bookmarks:
   - name: api-shell
     type: shell

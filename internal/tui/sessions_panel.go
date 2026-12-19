@@ -15,6 +15,16 @@ import (
 type panelSession struct {
 	session      ssm.Session
 	instanceName string
+	label        string
+}
+
+// name is what the panel shows: the label when there is one, otherwise the
+// instance name.
+func (p panelSession) name() string {
+	if p.label != "" {
+		return p.label
+	}
+	return p.instanceName
 }
 
 type SessionsPanel struct {
@@ -59,7 +69,7 @@ func (m SessionsPanel) View() tea.View {
 		lipgloss.Left,
 		m.theme.Header.Render("sesiones activas"),
 		m.viewport.View(),
-		m.theme.HelpBar.Render("[x] kill  [j/k] seleccionar  [Tab] ocultar"),
+		m.theme.HelpBar.Render("[x] kill  [b] guardar bookmark  [j/k] seleccionar  [Tab] ocultar"),
 	)
 	content = fitBlock(content, max(1, m.width-2))
 	if m.theme.Plain {
@@ -68,8 +78,8 @@ func (m SessionsPanel) View() tea.View {
 	return tea.NewView(m.theme.Border.Width(max(1, m.width-2)).Render(content))
 }
 
-func (m *SessionsPanel) Add(session ssm.Session, instanceName string) {
-	m.sessions = append(m.sessions, panelSession{session: session, instanceName: instanceName})
+func (m *SessionsPanel) Add(session ssm.Session, instanceName, label string) {
+	m.sessions = append(m.sessions, panelSession{session: session, instanceName: instanceName, label: label})
 	m.cursor = len(m.sessions) - 1
 	m.refresh()
 }
@@ -91,6 +101,15 @@ func (m *SessionsPanel) SelectedID() string {
 		return ""
 	}
 	return m.sessions[m.cursor].session.ID
+}
+
+// Selected returns the highlighted session and its instance name.
+func (m *SessionsPanel) Selected() (ssm.Session, string, bool) {
+	if len(m.sessions) == 0 {
+		return ssm.Session{}, "", false
+	}
+	entry := m.sessions[m.cursor]
+	return entry.session, entry.instanceName, true
 }
 
 func (m *SessionsPanel) Done(id string) <-chan error {
@@ -132,7 +151,7 @@ func (m *SessionsPanel) refresh() {
 		}
 		line := fmt.Sprintf(
 			"● %-20s %-30s %s    [x] kill",
-			fit(entry.instanceName, 20), fit(typeLabel, 30), elapsed(m.now.Sub(entry.session.StartedAt)),
+			fit(entry.name(), 20), fit(typeLabel, 30), elapsed(m.now.Sub(entry.session.StartedAt)),
 		)
 		line = m.theme.Success.Render(line)
 		if index == m.cursor {
