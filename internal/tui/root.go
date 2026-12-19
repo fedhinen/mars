@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,40 +22,6 @@ import (
 )
 
 const minimumWidth, minimumHeight = 80, 24
-
-type legacyClient interface {
-	Profiles(context.Context) ([]string, error)
-	Regions(context.Context, string) ([]string, error)
-	Instances(context.Context, string, string) ([]awscli.Instance, error)
-	DiscoverRemoteHosts(context.Context, string, string, string) awscli.DiscoveryResult
-	SessionCommand(context.Context, awscli.SessionSpec) (*exec.Cmd, error)
-	StartBackground(context.Context, awscli.SessionSpec) (*awscli.BackgroundSession, error)
-}
-
-type inventoryAdapter struct{ client legacyClient }
-
-func (a inventoryAdapter) Profiles(ctx context.Context) ([]aws.Profile, error) {
-	names, err := a.client.Profiles(ctx)
-	profiles := make([]aws.Profile, 0, len(names))
-	for _, name := range names {
-		profiles = append(profiles, aws.Profile{Name: name})
-	}
-	return profiles, err
-}
-func (a inventoryAdapter) Regions(ctx context.Context, profile string) ([]string, error) {
-	return a.client.Regions(ctx, profile)
-}
-func (a inventoryAdapter) Instances(ctx context.Context, profile, region string) ([]aws.Instance, error) {
-	return a.client.Instances(ctx, profile, region)
-}
-func (a inventoryAdapter) DiscoverRemoteResources(
-	ctx context.Context,
-	profile string,
-	region string,
-	vpcID string,
-) aws.DiscoveryResult {
-	return a.client.DiscoverRemoteHosts(ctx, profile, region, vpcID)
-}
 
 type Options struct {
 	Inventory aws.Inventory
@@ -124,28 +89,6 @@ type Root struct {
 	nextID     int
 	cfg        appconfig.Config
 	configPath string
-}
-
-// Run preserves the public entrypoint while routing presentation through the
-// new aws and ssm core boundaries.
-func Run(
-	ctx context.Context,
-	client legacyClient,
-	cfg appconfig.Config,
-	configPath string,
-	dryRun bool,
-	in io.Reader,
-	out io.Writer,
-) error {
-	store, err := cache.New("ssm-manager", 5*time.Minute)
-	if err != nil {
-		return err
-	}
-	return RunWithOptions(ctx, Options{
-		Inventory: inventoryAdapter{client: client}, Sessions: ssm.NewManager(client),
-		Cache: store, Input: in, Output: out, Env: os.Environ(), DryRun: dryRun,
-		Config: cfg, ConfigPath: configPath,
-	})
 }
 
 func RunWithOptions(ctx context.Context, options Options) error {

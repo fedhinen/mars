@@ -20,11 +20,9 @@ import (
 	appversion "github.com/victorruiz/ssm-manager/internal/version"
 )
 
-type sessionClient interface {
-	Profiles(context.Context) ([]string, error)
-	Regions(context.Context, string) ([]string, error)
-	Instances(context.Context, string, string) ([]awscli.Instance, error)
-	DiscoverRemoteHosts(context.Context, string, string, string) awscli.DiscoveryResult
+// sessionLauncher starts SSM sessions through the AWS CLI. Inventory and
+// discovery go through appaws.Inventory instead.
+type sessionLauncher interface {
 	Shell(context.Context, string, string, string) error
 	Forward(context.Context, string, string, string, int, int) error
 	ForwardHost(context.Context, string, string, string, string, int, int) error
@@ -33,7 +31,9 @@ type sessionClient interface {
 }
 
 type application struct {
-	client     sessionClient
+	inventory  appaws.Inventory
+	sessions   sessionLauncher
+	events     <-chan awscli.ProcessEvent
 	prompter   *Prompter
 	in         io.Reader
 	out        io.Writer
@@ -67,7 +67,9 @@ func NewRootCommand() *cobra.Command {
 			in := cmd.InOrStdin()
 			out := cmd.OutOrStdout()
 			app := application{
-				client:     client,
+				inventory:  appaws.NewService(appaws.DefaultConfigPath(), client.SSOLogin),
+				sessions:   client,
+				events:     client.ProcessEvents(),
 				prompter:   NewPrompter(in, out),
 				in:         in,
 				out:        out,
@@ -126,18 +128,14 @@ func (a application) run(ctx context.Context) error {
 }
 
 func (a application) runTUI(ctx context.Context, cfg appconfig.Config) error {
-	client, ok := a.client.(*awscli.Client)
-	if !ok {
-		return appTUI.Run(ctx, a.client, cfg, a.configPath, a.dryRun, a.in, a.out)
-	}
 	store, err := cache.New("ssm-manager", a.cacheTTL)
 	if err != nil {
 		return err
 	}
 	return appTUI.RunWithOptions(ctx, appTUI.Options{
-		Inventory: appaws.NewService(client, appaws.DefaultConfigPath()),
-		Sessions:  ssm.NewManager(client), Cache: store, NoColor: a.noColor,
-		Input: a.in, Output: a.out, DryRun: a.dryRun, Events: client.ProcessEvents(),
+		Inventory: a.inventory,
+		Sessions:  ssm.NewManager(a.sessions), Cache: store, NoColor: a.noColor,
+		Input: a.in, Output: a.out, DryRun: a.dryRun, Events: a.events,
 		Config: cfg, ConfigPath: a.configPath,
 	})
 }
@@ -193,19 +191,23 @@ func (a application) buildDynamicSession(
 }
 
 func (a application) chooseProfile(ctx context.Context) (string, error) {
-	profiles, err := a.client.Profiles(ctx)
+	profiles, err := a.inventory.Profiles(ctx)
 	if err != nil {
 		return "", err
 	}
-	choice, err := a.prompter.Select("AWS profile", profiles)
+	names := make([]string, 0, len(profiles))
+	for _, profile := range profiles {
+		names = append(names, profile.Name)
+	}
+	choice, err := a.prompter.Select("AWS profile", names)
 	if err != nil {
 		return "", err
 	}
-	return profiles[choice], nil
+	return names[choice], nil
 }
 
 func (a application) chooseRegion(ctx context.Context, profile string) (string, error) {
-	regions, err := a.client.Regions(ctx, profile)
+	regions, err := a.inventory.Regions(ctx, profile)
 	if err != nil {
 		return "", err
 	}
@@ -220,21 +222,21 @@ func (a application) chooseInstance(
 	ctx context.Context,
 	profile string,
 	region string,
-) (awscli.Instance, error) {
-	instances, err := a.client.Instances(ctx, profile, region)
+) (appaws.Instance, error) {
+	instances, err := a.inventory.Instances(ctx, profile, region)
 	if err != nil {
-		return awscli.Instance{}, err
+		return appaws.Instance{}, err
 	}
 	if len(instances) == 0 {
-		return awscli.Instance{}, fmt.Errorf("no running EC2 instances online in SSM were found in %s", region)
+		return appaws.Instance{}, fmt.Errorf("no running EC2 instances online in SSM were found in %s", region)
 	}
 	filter, err := a.prompter.Text("Filter instances by name, ID, or private IP", "")
 	if err != nil {
-		return awscli.Instance{}, err
+		return appaws.Instance{}, err
 	}
 	instances = filterInstances(instances, filter)
 	if len(instances) == 0 {
-		return awscli.Instance{}, fmt.Errorf("no instances match %q", filter)
+		return appaws.Instance{}, fmt.Errorf("no instances match %q", filter)
 	}
 
 	labels := make([]string, 0, len(instances))
@@ -247,7 +249,7 @@ func (a application) chooseInstance(
 	}
 	choice, err := a.prompter.Select("EC2 instance", labels)
 	if err != nil {
-		return awscli.Instance{}, err
+		return appaws.Instance{}, err
 	}
 	return instances[choice], nil
 }
@@ -269,11 +271,11 @@ func (a application) completeForward(bookmark *appconfig.Bookmark) error {
 func (a application) completeRemoteHost(
 	ctx context.Context,
 	cfg appconfig.Config,
-	instance awscli.Instance,
+	instance appaws.Instance,
 	bookmark *appconfig.Bookmark,
 ) error {
 	targets := cfg.TargetsFor(bookmark.Profile, bookmark.Region)
-	result := a.client.DiscoverRemoteHosts(ctx, bookmark.Profile, bookmark.Region, instance.VPCID)
+	result := a.inventory.DiscoverRemoteResources(ctx, bookmark.Profile, bookmark.Region, instance.VPCID)
 	for _, warning := range result.Warnings {
 		fmt.Fprintf(a.out, "Warning discovering %s\n", warning)
 	}
@@ -368,12 +370,12 @@ func (a application) runBookmark(ctx context.Context, bookmark appconfig.Bookmar
 
 	switch bookmark.Type {
 	case appconfig.SessionTypeShell:
-		return a.client.Shell(ctx, spec.Profile, spec.Region, spec.InstanceID)
+		return a.sessions.Shell(ctx, spec.Profile, spec.Region, spec.InstanceID)
 	case appconfig.SessionTypeForward:
-		return a.client.Forward(ctx, spec.Profile, spec.Region, spec.InstanceID, spec.RemotePort, spec.LocalPort)
+		return a.sessions.Forward(ctx, spec.Profile, spec.Region, spec.InstanceID, spec.RemotePort, spec.LocalPort)
 	case appconfig.SessionTypeRemoteHost:
 		fmt.Fprintf(a.out, "Forwarding localhost:%d to %s:%d\n", spec.LocalPort, spec.Host, spec.RemotePort)
-		return a.client.ForwardHost(
+		return a.sessions.ForwardHost(
 			ctx, spec.Profile, spec.Region, spec.InstanceID, spec.Host, spec.RemotePort, spec.LocalPort,
 		)
 	default:
@@ -389,7 +391,7 @@ func (a application) runBookmarkGroup(ctx context.Context, specs []ssm.Spec) err
 	}
 	sessions := make([]*awscli.BackgroundSession, 0, len(specs))
 	for _, spec := range specs {
-		session, err := a.client.StartBackground(ctx, spec)
+		session, err := a.sessions.StartBackground(ctx, spec)
 		if err != nil {
 			for _, started := range sessions {
 				_ = started.Stop()
@@ -422,12 +424,12 @@ func (a application) runBookmarkGroup(ctx context.Context, specs []ssm.Spec) err
 	return nil
 }
 
-func filterInstances(instances []awscli.Instance, filter string) []awscli.Instance {
+func filterInstances(instances []appaws.Instance, filter string) []appaws.Instance {
 	filter = strings.ToLower(strings.TrimSpace(filter))
 	if filter == "" {
 		return instances
 	}
-	filtered := []awscli.Instance{}
+	filtered := []appaws.Instance{}
 	for _, instance := range instances {
 		searchable := strings.ToLower(instance.Name + " " + instance.ID + " " + instance.PrivateIP)
 		if strings.Contains(searchable, filter) {

@@ -10,6 +10,13 @@ full `aws ssm start-session` syntax.
 - At least one configured AWS profile
 - Permissions for EC2 and SSM discovery and sessions
 
+The AWS CLI is used for two things only: starting sessions
+(`aws ssm start-session`, so `--dry-run` prints a command you can copy) and
+interactive SSO login (`aws sso login`). Profiles, regions, instances, and
+remote-host discovery use the AWS SDK for Go v2 directly, reading the same
+`~/.aws/config` and `~/.aws/credentials`. When an SSO session has expired, the
+tool runs `aws sso login` once and retries.
+
 Optional remote-host discovery uses read permissions for RDS, DocumentDB,
 ElastiCache, Amazon MQ, and EC2 subnets. A missing permission only hides that
 service and prints a warning; the remaining sources still work.
