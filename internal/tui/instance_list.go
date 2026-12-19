@@ -71,6 +71,7 @@ type InstanceList struct {
 	spinner       spinner.Model
 	loading       bool
 	cached        bool
+	warning       string
 	err           error
 	width         int
 	height        int
@@ -135,7 +136,7 @@ func (m *InstanceList) Init() tea.Cmd {
 func (m *InstanceList) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch value := msg.(type) {
 	case instancesLoaded:
-		m.loading, m.err, m.cached = false, value.err, value.cached
+		m.loading, m.err, m.cached, m.warning = false, value.err, value.cached, value.warning
 		items := make([]list.Item, 0, len(value.instances))
 		for _, instance := range value.instances {
 			items = append(items, instanceItem{instance: instance})
@@ -180,6 +181,9 @@ func (m *InstanceList) View() tea.View {
 	cacheLabel := ""
 	if m.cached {
 		cacheLabel = " " + m.theme.Muted.Render("(cache)")
+	}
+	if m.warning != "" {
+		cacheLabel += " " + m.theme.Warning.Render("(cache inválida: "+m.warning+")")
 	}
 	header := m.theme.Header.Render(fmt.Sprintf("perfil: %s │ región: %s", m.profile, m.region)) + cacheLabel
 	body := ""
@@ -231,18 +235,25 @@ func (m *InstanceList) action() tea.Cmd {
 
 func (m *InstanceList) load(refresh bool) tea.Cmd {
 	return func() tea.Msg {
-		key := "instances-" + m.region
-		instances := []aws.Instance{}
+		key := cache.Key("instances", m.profile, m.region)
+		warning := ""
 		if !refresh {
-			if hit, err := m.cache.Load(key, &instances); hit || err != nil {
-				return instancesLoaded{instances: instances, cached: hit, err: err}
+			cached := []aws.Instance{}
+			hit, err := m.cache.Load(key, &cached)
+			if hit {
+				return instancesLoaded{instances: cached, cached: true}
+			}
+			if err != nil {
+				// A corrupt or unreadable cache is a miss: query AWS and keep
+				// the cache error only as a warning.
+				warning = err.Error()
 			}
 		}
 		instances, err := m.inventory.Instances(m.ctx, m.profile, m.region)
 		if err == nil {
 			err = m.cache.Save(key, instances)
 		}
-		return instancesLoaded{instances: instances, err: err}
+		return instancesLoaded{instances: instances, warning: warning, err: err}
 	}
 }
 

@@ -20,6 +20,7 @@ type regionsLoaded struct {
 type instancesLoaded struct {
 	instances []aws.Instance
 	cached    bool
+	warning   string
 	err       error
 }
 

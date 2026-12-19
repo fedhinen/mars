@@ -214,18 +214,23 @@ func (m *RemoteResourceScan) start() tea.Cmd {
 
 func (m *RemoteResourceScan) load(refresh bool) tea.Cmd {
 	return func() tea.Msg {
-		key := "resources-" + m.region + "-" + m.instance.VPCID
-		result := aws.DiscoveryResult{Hosts: []aws.RemoteResource{}, Warnings: []string{}}
+		key := cache.Key("resources", m.profile, m.region, m.instance.VPCID)
+		cacheWarning := ""
 		if !refresh {
-			if hit, err := m.cache.Load(key, &result); hit {
-				return resourcesLoaded{result: result, cached: true}
+			cached := aws.DiscoveryResult{Hosts: []aws.RemoteResource{}, Warnings: []string{}}
+			if hit, err := m.cache.Load(key, &cached); hit {
+				return resourcesLoaded{result: cached, cached: true}
 			} else if err != nil {
-				result.Warnings = append(result.Warnings, err.Error())
+				cacheWarning = err.Error()
 			}
 		}
-		result = m.inventory.DiscoverRemoteResources(m.ctx, m.profile, m.region, m.instance.VPCID)
+		result := m.inventory.DiscoverRemoteResources(m.ctx, m.profile, m.region, m.instance.VPCID)
 		if err := m.cache.Save(key, result); err != nil {
 			result.Warnings = append(result.Warnings, err.Error())
+		}
+		// Added after Save so the cache warning is shown but not persisted.
+		if cacheWarning != "" {
+			result.Warnings = append(result.Warnings, cacheWarning)
 		}
 		return resourcesLoaded{result: result}
 	}

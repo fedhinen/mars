@@ -3,7 +3,10 @@ package tui
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,5 +169,104 @@ func TestResponsiveLayoutsStayWithinTerminalWidth(t *testing.T) {
 				t.Fatalf("%dx%d line %d width = %d", size.width, size.height, lineNumber, width)
 			}
 		}
+	}
+}
+
+// profileInventory returns different instances per profile and counts calls.
+type profileInventory struct {
+	fakeInventory
+	instanceCalls  atomic.Int32
+	discoveryCalls atomic.Int32
+}
+
+func (f *profileInventory) Instances(_ context.Context, profile, _ string) ([]aws.Instance, error) {
+	f.instanceCalls.Add(1)
+	return []aws.Instance{{ID: "i-" + profile, Name: profile, State: "running", SSMAvailable: true}}, nil
+}
+
+func (f *profileInventory) DiscoverRemoteResources(context.Context, string, string, string) aws.DiscoveryResult {
+	f.discoveryCalls.Add(1)
+	return aws.DiscoveryResult{Hosts: []aws.RemoteResource{}, Warnings: []string{}}
+}
+
+func loadInstances(t *testing.T, view *InstanceList) instancesLoaded {
+	t.Helper()
+	msg, ok := view.load(false)().(instancesLoaded)
+	if !ok {
+		t.Fatal("load did not return instancesLoaded")
+	}
+	return msg
+}
+
+func TestInstanceCacheIsolatedByProfile(t *testing.T) {
+	t.Parallel()
+	inventory := &profileInventory{}
+	store := cache.Store{Dir: t.TempDir(), TTL: time.Minute}
+	palette := newTestRoot(t).theme
+
+	prod := loadInstances(t, NewInstanceList(context.Background(), inventory, store, palette, "prod", "us-east-1"))
+	if prod.err != nil || prod.cached || len(prod.instances) != 1 || prod.instances[0].ID != "i-prod" {
+		t.Fatalf("prod load = %+v", prod)
+	}
+	dev := loadInstances(t, NewInstanceList(context.Background(), inventory, store, palette, "dev", "us-east-1"))
+	if dev.err != nil || dev.cached {
+		t.Fatalf("dev load = %+v, want fresh (not cached)", dev)
+	}
+	for _, instance := range dev.instances {
+		if instance.ID == "i-prod" {
+			t.Fatalf("dev received prod instances: %+v", dev.instances)
+		}
+	}
+	again := loadInstances(t, NewInstanceList(context.Background(), inventory, store, palette, "prod", "us-east-1"))
+	if !again.cached || len(again.instances) != 1 || again.instances[0].ID != "i-prod" {
+		t.Fatalf("second prod load = %+v, want cached prod instances", again)
+	}
+	if calls := inventory.instanceCalls.Load(); calls != 2 {
+		t.Fatalf("Instances calls = %d, want 2", calls)
+	}
+}
+
+func TestCorruptInstanceCacheFallsBackToAWS(t *testing.T) {
+	t.Parallel()
+	inventory := &profileInventory{}
+	dir := t.TempDir()
+	store := cache.Store{Dir: dir, TTL: time.Minute}
+	path := filepath.Join(dir, cache.Key("instances", "prod", "us-east-1")+".json")
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	view := NewInstanceList(context.Background(), inventory, store, newTestRoot(t).theme, "prod", "us-east-1")
+	msg := loadInstances(t, view)
+	if inventory.instanceCalls.Load() != 1 {
+		t.Fatal("corrupt cache did not fall back to inventory.Instances")
+	}
+	if msg.err != nil || msg.cached || msg.warning == "" || len(msg.instances) != 1 {
+		t.Fatalf("load = %+v, want fresh instances with a cache warning", msg)
+	}
+	view.SetSize(400, 30)
+	view.Update(msg)
+	if !strings.Contains(view.View().Content, "cache inválida") {
+		t.Fatal("view does not show the cache warning")
+	}
+}
+
+func TestCorruptResourceCacheFallsBackToAWS(t *testing.T) {
+	t.Parallel()
+	inventory := &profileInventory{}
+	dir := t.TempDir()
+	store := cache.Store{Dir: dir, TTL: time.Minute}
+	path := filepath.Join(dir, cache.Key("resources", "prod", "us-east-1", "vpc-1")+".json")
+	if err := os.WriteFile(path, []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	instance := aws.Instance{ID: "i-1", VPCID: "vpc-1", SSMAvailable: true}
+	scan := NewRemoteResourceScan(context.Background(), inventory, store, newTestRoot(t).theme, instance, "prod", "us-east-1")
+	msg, ok := scan.load(false)().(resourcesLoaded)
+	if !ok {
+		t.Fatal("load did not return resourcesLoaded")
+	}
+	if inventory.discoveryCalls.Load() != 1 || msg.cached || len(msg.result.Warnings) != 1 {
+		t.Fatalf("calls=%d load=%+v, want fresh discovery with one cache warning",
+			inventory.discoveryCalls.Load(), msg)
 	}
 }
