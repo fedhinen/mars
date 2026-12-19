@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -268,5 +269,63 @@ func TestCorruptResourceCacheFallsBackToAWS(t *testing.T) {
 	if inventory.discoveryCalls.Load() != 1 || msg.cached || len(msg.result.Warnings) != 1 {
 		t.Fatalf("calls=%d load=%+v, want fresh discovery with one cache warning",
 			inventory.discoveryCalls.Load(), msg)
+	}
+}
+
+func openActionMenu(t *testing.T, root *Root) *ActionMenu {
+	t.Helper()
+	root.Update(profileChosen(aws.Profile{Name: "prod", Region: "us-east-1"}))
+	root.Update(actionsRequested(aws.Instance{ID: "i-123", Name: "web"}))
+	menu, ok := root.top().(*ActionMenu)
+	if !ok {
+		t.Fatalf("top = %T, want *ActionMenu", root.top())
+	}
+	return menu
+}
+
+func TestActionMenuResumesAfterRemoteScanPop(t *testing.T) {
+	t.Parallel()
+	root := newTestRoot(t)
+	menu := openActionMenu(t, root)
+	menu.list.Select(2)
+	_, cmd := root.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("enter on remote host returned nil cmd")
+	}
+	msg, ok := cmd().(remoteScanRequested)
+	if !ok {
+		t.Fatalf("cmd msg = %T, want remoteScanRequested", msg)
+	}
+	root.Update(msg)
+	if _, ok := root.top().(*RemoteResourceScan); !ok {
+		t.Fatalf("top = %T, want *RemoteResourceScan", root.top())
+	}
+	root.Update(popRequested{})
+	if root.top() != menu {
+		t.Fatalf("top after pop = %T, want the action menu", root.top())
+	}
+	if menu.pending {
+		t.Fatal("menu still pending after returning from remote scan")
+	}
+	if _, cmd := root.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd == nil {
+		t.Fatal("enter after resume returned nil cmd")
+	}
+}
+
+func TestActionMenuRecoversFromSessionStartError(t *testing.T) {
+	t.Parallel()
+	root := newTestRoot(t)
+	menu := openActionMenu(t, root)
+	menu.pending = true
+	root.starting = true
+	root.Update(sessionStarted{err: errors.New("boom")})
+	if menu.pending {
+		t.Fatal("menu still pending after session start error")
+	}
+	if root.starting {
+		t.Fatal("root still starting after session start error")
+	}
+	if !strings.Contains(menu.View().Content, "boom") {
+		t.Fatalf("menu view does not show error:\n%s", menu.View().Content)
 	}
 }

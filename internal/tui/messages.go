@@ -47,6 +47,10 @@ type sessionStarted struct {
 	err      error
 }
 
+// sessionStartFailed is forwarded to the top view when a session could not
+// start, so the view that requested it can show the error and allow a retry.
+type sessionStartFailed struct{ err error }
+
 type sessionFinished struct {
 	id  string
 	err error

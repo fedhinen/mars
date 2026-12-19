@@ -110,6 +110,9 @@ func (m *RemoteResourceScan) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd := m.list.SetItems(items)
 		m.suggestPort()
 		return m, cmd
+	case sessionStartFailed:
+		m.err = value.err.Error()
+		return m, nil
 	case spinner.TickMsg:
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(value)

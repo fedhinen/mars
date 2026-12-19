@@ -75,10 +75,15 @@ func (m *ActionMenu) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = min(64, max(40, value.Width-8))
 		m.list.SetSize(m.width-6, 8)
+	case sessionStartFailed:
+		m.pending = false
+		m.err = value.err.Error()
+		return m, nil
 	case tea.KeyPressMsg:
 		if value.String() == "esc" {
 			if m.form {
 				m.form = false
+				m.err = ""
 				m.remotePort.Blur()
 				m.localPort.Blur()
 				return m, nil
@@ -157,6 +162,9 @@ func (m *ActionMenu) request(kind string, remote, local int) tea.Cmd {
 
 func (m *ActionMenu) View() tea.View {
 	body := m.list.View()
+	if m.err != "" {
+		body = lipgloss.JoinVertical(lipgloss.Left, body, m.theme.Danger.Render(m.err))
+	}
 	if m.form {
 		body = lipgloss.JoinVertical(
 			lipgloss.Left,
@@ -171,6 +179,12 @@ func (m *ActionMenu) View() tea.View {
 		return tea.NewView(body)
 	}
 	return tea.NewView(m.theme.Border.Width(m.width).Padding(1, 2).Render(body))
+}
+
+// Resume re-enables the menu when it becomes the top view again.
+func (m *ActionMenu) Resume() {
+	m.pending = false
+	m.err = ""
 }
 
 func (m *ActionMenu) SetTheme(value theme.Theme) { m.theme = value }

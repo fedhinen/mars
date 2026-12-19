@@ -216,7 +216,9 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		r.starting = false
 		if value.err != nil {
 			r.status = value.err.Error()
-			return r, nil
+			top, cmd := r.top().Update(sessionStartFailed{err: value.err})
+			r.stack[len(r.stack)-1] = top
+			return r, cmd
 		}
 		r.panel.Add(value.session, displayInstance(value.instance))
 		r.panelVisible = true
@@ -320,8 +322,14 @@ func (r *Root) pop() tea.Cmd {
 		return tea.Quit
 	}
 	r.stack = r.stack[:len(r.stack)-1]
+	if view, ok := r.top().(resumable); ok {
+		view.Resume()
+	}
 	return nil
 }
+
+// resumable views reset transient state when they become the top view again.
+type resumable interface{ Resume() }
 
 func (r *Root) resizeViews(msg tea.WindowSizeMsg) {
 	for index, view := range r.stack {
