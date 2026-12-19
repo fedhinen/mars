@@ -7,10 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/victorruiz/ssm-manager/internal/aws"
 	"github.com/victorruiz/ssm-manager/internal/awscli"
 	"github.com/victorruiz/ssm-manager/internal/cache"
@@ -64,6 +66,24 @@ type Options struct {
 	Output    io.Writer
 	Env       []string
 	DryRun    bool
+	// Events streams external-process progress (AWS SSO login) to the status
+	// line. A nil channel disables it.
+	Events <-chan awscli.ProcessEvent
+}
+
+type statusLevel int
+
+const (
+	statusInfo statusLevel = iota
+	statusSuccess
+	statusError
+)
+
+const maxStatusLines = 2
+
+type status struct {
+	text  string
+	level statusLevel
 }
 
 type Root struct {
@@ -84,7 +104,8 @@ type Root struct {
 	region       string
 	panel        SessionsPanel
 	panelVisible bool
-	status       string
+	status       status
+	events       <-chan awscli.ProcessEvent
 	now          time.Time
 	stopping     map[string]bool
 	starting     bool
@@ -134,6 +155,7 @@ func NewRoot(ctx context.Context, options Options) *Root {
 		ctx: ctx, inventory: options.Inventory, sessions: options.Sessions,
 		cache: options.Cache, env: options.Env, output: options.Output, noColor: options.NoColor,
 		dryRun: options.DryRun, dark: true, now: time.Now(), stopping: map[string]bool{},
+		events: options.Events,
 	}
 	root.theme = theme.New(options.Output, options.Env, options.NoColor, root.dark)
 	root.panel = NewSessionsPanel(root.theme)
@@ -142,7 +164,7 @@ func NewRoot(ctx context.Context, options Options) *Root {
 }
 
 func (r *Root) Init() tea.Cmd {
-	return tea.Batch(r.top().Init(), tick())
+	return tea.Batch(r.top().Init(), tick(), r.listenEvents())
 }
 
 func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -215,14 +237,14 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionStarted:
 		r.starting = false
 		if value.err != nil {
-			r.status = value.err.Error()
+			r.setStatus(statusError, value.err.Error())
 			top, cmd := r.top().Update(sessionStartFailed{err: value.err})
 			r.stack[len(r.stack)-1] = top
 			return r, cmd
 		}
 		r.panel.Add(value.session, displayInstance(value.instance))
 		r.panelVisible = true
-		r.status = fmt.Sprintf("sesión iniciada (PID %d)", value.session.PID)
+		r.setStatus(statusSuccess, fmt.Sprintf("sesión iniciada (PID %d)", value.session.PID))
 		for !r.isInstanceTop() && len(r.stack) > 1 {
 			r.pop()
 		}
@@ -233,22 +255,25 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		stopped := r.stopping[value.id]
 		delete(r.stopping, value.id)
 		if stopped && value.err == nil {
-			r.status = "sesión detenida"
+			r.setStatus(statusSuccess, "sesión detenida")
 		} else if value.err != nil {
-			r.status = "la sesión terminó con error: " + value.err.Error()
+			r.setStatus(statusError, "la sesión terminó con error: "+value.err.Error())
 		} else {
-			r.status = "sesión finalizada"
+			r.setStatus(statusInfo, "sesión finalizada")
 		}
 	case sessionKilled:
 		r.sessions.Forget(value.id)
 		r.panel.Remove(value.id)
-		r.status = "sesión detenida"
+		r.setStatus(statusSuccess, "sesión detenida")
 	case shellFinished:
 		if value.err != nil && !awscli.IsNormalSessionExit(value.err) {
-			r.status = value.err.Error()
+			r.setStatus(statusError, value.err.Error())
 		} else {
-			r.status = "shell finalizada"
+			r.setStatus(statusInfo, "shell finalizada")
 		}
+	case processEventMsg:
+		r.applyProcessEvent(awscli.ProcessEvent(value))
+		return r, r.listenEvents()
 	case tickMsg:
 		r.now = time.Time(value)
 		r.panel.SetNow(r.now)
@@ -283,10 +308,74 @@ func (r *Root) render() string {
 		dialog := r.top().View().Content
 		return overlay(base, dialog, r.width, r.height)
 	}
-	if r.status != "" {
-		base = lipgloss.JoinVertical(lipgloss.Left, base, r.theme.Muted.Render(r.status))
+	if line := r.renderStatus(); line != "" {
+		base = lipgloss.JoinVertical(lipgloss.Left, base, line)
 	}
 	return base
+}
+
+func (r *Root) setStatus(level statusLevel, text string) {
+	r.status = status{text: text, level: level}
+}
+
+// renderStatus wraps the status to the terminal width, keeps at most
+// maxStatusLines lines and colors it by level.
+func (r *Root) renderStatus() string {
+	text := strings.TrimSpace(r.status.text)
+	if text == "" {
+		return ""
+	}
+	width := r.width
+	if width <= 0 {
+		width = minimumWidth
+	}
+	lines := strings.Split(ansi.Wrap(text, width, ""), "\n")
+	if len(lines) > maxStatusLines {
+		lines = lines[:maxStatusLines]
+		lines[maxStatusLines-1] = ansi.Truncate(lines[maxStatusLines-1], width-1, "") + "…"
+	}
+	block := fitBlock(strings.Join(lines, "\n"), width)
+	style := r.theme.Muted
+	switch r.status.level {
+	case statusSuccess:
+		style = r.theme.Success
+	case statusError:
+		style = r.theme.Danger
+	}
+	return style.Render(block)
+}
+
+func (r *Root) applyProcessEvent(event awscli.ProcessEvent) {
+	prefix := ""
+	if event.Title != "" {
+		prefix = event.Title + ": "
+	}
+	switch {
+	case !event.Done:
+		if event.Message != "" {
+			r.setStatus(statusInfo, prefix+event.Message)
+		}
+	case event.Err != nil:
+		r.setStatus(statusError, prefix+event.Err.Error())
+	default:
+		r.setStatus(statusInfo, prefix+"autorizado")
+	}
+}
+
+// listenEvents waits for one process event; Update re-subscribes after each
+// processEventMsg so the channel is drained for the program's lifetime.
+func (r *Root) listenEvents() tea.Cmd {
+	events := r.events
+	if events == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		event, ok := <-events
+		if !ok {
+			return nil
+		}
+		return processEventMsg(event)
+	}
 }
 
 func (r *Root) top() tea.Model { return r.stack[len(r.stack)-1] }
@@ -311,9 +400,13 @@ func (r *Root) layoutViews() {
 		r.panel.SetSize(max(1, r.width-2), r.sessionsHeight())
 		panelHeight = lipgloss.Height(r.panel.View().Content)
 	}
+	statusHeight := 0
+	if line := r.renderStatus(); line != "" {
+		statusHeight = lipgloss.Height(line)
+	}
 	if r.isInstanceTop() {
 		instances := r.top().(*InstanceList)
-		instances.SetSize(r.width, max(1, r.height-panelHeight))
+		instances.SetSize(r.width, max(1, r.height-panelHeight-statusHeight))
 	}
 }
 
@@ -358,9 +451,9 @@ func (r *Root) startSession(request sessionRequested) tea.Cmd {
 	if r.dryRun {
 		command, err := awscli.SessionCommandString(request.spec)
 		if err != nil {
-			r.status = err.Error()
+			r.setStatus(statusError, err.Error())
 		} else {
-			r.status = "dry-run: " + command
+			r.setStatus(statusInfo, "dry-run: "+command)
 		}
 		for !r.isInstanceTop() && len(r.stack) > 1 {
 			r.pop()
@@ -393,7 +486,7 @@ func (r *Root) killSelected() tea.Cmd {
 	}
 	done := r.panel.Done(id)
 	r.stopping[id] = true
-	r.status = "deteniendo sesión…"
+	r.setStatus(statusInfo, "deteniendo sesión…")
 	return func() tea.Msg {
 		err := r.sessions.Kill(id)
 		if err != nil {

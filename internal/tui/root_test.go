@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/victorruiz/ssm-manager/internal/aws"
+	"github.com/victorruiz/ssm-manager/internal/awscli"
 	"github.com/victorruiz/ssm-manager/internal/cache"
 	"github.com/victorruiz/ssm-manager/internal/ssm"
 )
@@ -161,15 +162,58 @@ func TestResponsiveLayoutsStayWithinTerminalWidth(t *testing.T) {
 			Type: "t3.medium", State: "running", SSMAvailable: true,
 		}}})
 		root.panelVisible = true
-		view := root.render()
-		if height := lipgloss.Height(view); height > size.height {
-			t.Fatalf("%dx%d rendered height = %d", size.width, size.height, height)
-		}
-		for lineNumber, line := range strings.Split(view, "\n") {
-			if width := lipgloss.Width(line); width > size.width {
-				t.Fatalf("%dx%d line %d width = %d", size.width, size.height, lineNumber, width)
+		for _, statusText := range []string{"", strings.Repeat("puerto local ocupado: bind: address already in use ", 8)} {
+			root.setStatus(statusError, statusText)
+			view := root.render()
+			if height := lipgloss.Height(view); height > size.height {
+				t.Fatalf("%dx%d status %d rendered height = %d", size.width, size.height, len(statusText), height)
+			}
+			for lineNumber, line := range strings.Split(view, "\n") {
+				if width := lipgloss.Width(line); width > size.width {
+					t.Fatalf("%dx%d line %d width = %d", size.width, size.height, lineNumber, width)
+				}
+			}
+			if statusText != "" && !strings.Contains(view, "puerto local ocupado") {
+				t.Fatalf("%dx%d long status not rendered", size.width, size.height)
 			}
 		}
+	}
+}
+
+func TestProcessEventUpdatesStatus(t *testing.T) {
+	t.Parallel()
+	root := newTestRoot(t)
+	events := make(chan awscli.ProcessEvent, 1)
+	root.events = events
+	_, cmd := root.Update(processEventMsg{Title: "Autorización AWS SSO", Message: "Esperando autorización SSO en el navegador…"})
+	if !strings.Contains(root.status.text, "Esperando autorización SSO") || root.status.level != statusInfo {
+		t.Fatalf("status after progress event = %#v", root.status)
+	}
+	if cmd == nil {
+		t.Fatal("processEventMsg did not re-subscribe to events")
+	}
+	events <- awscli.ProcessEvent{Title: "Autorización AWS SSO", Done: true, Err: errors.New("login cancelado")}
+	msg, ok := cmd().(processEventMsg)
+	if !ok {
+		t.Fatal("listener did not produce processEventMsg")
+	}
+	root.Update(msg)
+	if root.status.level != statusError || !strings.Contains(root.status.text, "login cancelado") {
+		t.Fatalf("status after failed event = %#v", root.status)
+	}
+}
+
+func TestSessionFinishedWithErrorUsesErrorLevel(t *testing.T) {
+	t.Parallel()
+	root := newTestRoot(t)
+	root.Update(profileChosen(aws.Profile{Name: "prod", Region: "us-east-1"}))
+	root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	root.Update(sessionFinished{id: "x", err: errors.New("exit status 1: bind: address already in use")})
+	if root.status.level != statusError {
+		t.Fatalf("status level = %v, want error", root.status.level)
+	}
+	if !strings.Contains(root.render(), "bind: address already in use") {
+		t.Fatal("error status not rendered")
 	}
 }
 

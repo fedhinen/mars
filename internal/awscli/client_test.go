@@ -147,9 +147,45 @@ func TestClient_StopBackgroundReportsCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-session.Done:
+	case err := <-session.Done:
+		if err != nil {
+			t.Fatalf("stopped background process reported error: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("stopped background process did not report completion")
+	}
+}
+
+func TestClient_StartBackgroundReportsFailureOutput(t *testing.T) {
+	t.Parallel()
+	client := newScriptClient(t, "#!/bin/sh\necho 'bind: address already in use' >&2\nexit 1\n")
+	session, err := client.StartBackground(context.Background(), SessionSpec{
+		Type: "port-forward", Profile: "", Region: "us-east-1", InstanceID: "i-001",
+		RemotePort: 5432, LocalPort: 5432,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-session.Done:
+		if err == nil || !strings.Contains(err.Error(), "bind: address already in use") {
+			t.Fatalf("background failure error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed background process did not report completion")
+	}
+}
+
+func TestTailBufferKeepsLastLines(t *testing.T) {
+	t.Parallel()
+	tail := &tailBuffer{}
+	_, _ = tail.Write([]byte(strings.Repeat("x", 2*tailBufferLimit) + "\n"))
+	_, _ = tail.Write([]byte("one\n\ntwo\nthree\n  four  \n"))
+	if got := len(tail.data); got > tailBufferLimit {
+		t.Fatalf("tail retained %d bytes, limit %d", got, tailBufferLimit)
+	}
+	if got := tail.lastLines(3); got != "two | three | four" {
+		t.Fatalf("lastLines(3) = %q", got)
 	}
 }
 

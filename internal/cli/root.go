@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 
@@ -139,7 +137,7 @@ func (a application) runTUI(ctx context.Context, cfg appconfig.Config) error {
 	return appTUI.RunWithOptions(ctx, appTUI.Options{
 		Inventory: appaws.NewService(client, appaws.DefaultConfigPath()),
 		Sessions:  ssm.NewManager(client), Cache: store, NoColor: a.noColor,
-		Input: a.in, Output: a.out, DryRun: a.dryRun,
+		Input: a.in, Output: a.out, DryRun: a.dryRun, Events: client.ProcessEvents(),
 	})
 }
 
@@ -363,7 +361,7 @@ func (a application) runBookmark(ctx context.Context, bookmark appconfig.Bookmar
 		return nil
 	}
 	if bookmark.Type != appconfig.SessionTypeShell {
-		if err := ensureLocalPortAvailable(bookmark.LocalPort); err != nil {
+		if err := ssm.CheckLocalPort(bookmark.LocalPort); err != nil {
 			return err
 		}
 	}
@@ -429,7 +427,7 @@ func (a application) runBookmarkGroup(ctx context.Context, bookmark appconfig.Bo
 		return nil
 	}
 	for _, spec := range specs {
-		if err := ensureLocalPortAvailable(spec.LocalPort); err != nil {
+		if err := ssm.CheckLocalPort(spec.LocalPort); err != nil {
 			return err
 		}
 	}
@@ -511,17 +509,6 @@ func filterInstances(instances []awscli.Instance, filter string) []awscli.Instan
 		}
 	}
 	return filtered
-}
-
-func ensureLocalPortAvailable(port int) error {
-	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if err != nil {
-		return fmt.Errorf("local port %d is unavailable: %w", port, err)
-	}
-	if err := listener.Close(); err != nil {
-		return fmt.Errorf("checking local port %d: %w", port, err)
-	}
-	return nil
 }
 
 func isInteractiveTerminal(in io.Reader, out io.Writer) bool {

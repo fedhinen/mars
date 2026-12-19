@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -738,19 +739,28 @@ func (c *Client) StartBackground(ctx context.Context, spec SessionSpec) (*Backgr
 		cancel()
 		return nil, err
 	}
+	tail := &tailBuffer{}
 	cmd.Stdin = nil
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
+	cmd.Stdout = tail
+	cmd.Stderr = tail
 	configureDetached(cmd)
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return nil, fmt.Errorf("starting session: %w", err)
 	}
+	var stopped atomic.Bool
 	done := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
-		if isNormalSessionExit(err) {
+		// A tunnel we stopped ourselves (Stop, or cancellation of its context by
+		// Kill/Forget/Close or app shutdown) is not a failure, whatever its exit
+		// code. The context is checked before our own cancel() below.
+		if stopped.Load() || sessionCtx.Err() != nil {
 			err = nil
+		} else if err != nil {
+			if detail := tail.lastLines(3); detail != "" {
+				err = fmt.Errorf("%w: %s", err, detail)
+			}
 		}
 		done <- err
 		close(done)
@@ -760,6 +770,7 @@ func (c *Client) StartBackground(ctx context.Context, spec SessionSpec) (*Backgr
 	return &BackgroundSession{PID: cmd.Process.Pid, StartedAt: time.Now(), Done: done, stop: func() error {
 		var stopErr error
 		once.Do(func() {
+			stopped.Store(true)
 			stopErr = stopProcess(cmd)
 			if stopErr != nil {
 				return

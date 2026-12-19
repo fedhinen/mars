@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/victorruiz/ssm-manager/internal/aws"
+	"github.com/victorruiz/ssm-manager/internal/awscli"
 	"github.com/victorruiz/ssm-manager/internal/ssm"
 )
 
@@ -60,3 +61,7 @@ type sessionKilled struct{ id string }
 
 type shellFinished struct{ err error }
 type tickMsg time.Time
+
+// processEventMsg carries external-process lifecycle output, such as AWS SSO
+// login progress, into the status line.
+type processEventMsg awscli.ProcessEvent
