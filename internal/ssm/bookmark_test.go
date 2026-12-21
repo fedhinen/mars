@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	appconfig "github.com/victorruiz/ssm-manager/internal/config"
+	appconfig "github.com/fedhinen/mars/internal/config"
 )
 
 func TestSpecsFromBookmark(t *testing.T) {

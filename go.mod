@@ -1,4 +1,4 @@
-module github.com/victorruiz/ssm-manager
+module github.com/fedhinen/mars
 
 go 1.27
 

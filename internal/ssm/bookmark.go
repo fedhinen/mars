@@ -3,7 +3,7 @@ package ssm
 import (
 	"fmt"
 
-	appconfig "github.com/victorruiz/ssm-manager/internal/config"
+	appconfig "github.com/fedhinen/mars/internal/config"
 )
 
 // SpecsFromBookmark turns a bookmark into the session specs needed to launch

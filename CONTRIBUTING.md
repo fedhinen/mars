@@ -1,4 +1,4 @@
-# Contributing to ssm-manager
+# Contributing to mars
 
 Thank you for contributing. The project is a Go CLI, so changes should keep
 the command usable both interactively and in plain, redirected-output mode.
@@ -10,7 +10,7 @@ check out `dev`, and run:
 
 ```sh
 go test ./...
-go build ./cmd/ssm-manager
+go build ./cmd/mars
 ```
 
 The TUI requires a terminal of at least `80x24`. Use `--plain` or redirected

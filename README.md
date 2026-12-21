@@ -1,4 +1,4 @@
-# ssm-manager
+# mars
 
 Interactive CLI for opening AWS Systems Manager sessions without remembering the
 full `aws ssm start-session` syntax.
@@ -24,14 +24,14 @@ service and prints a warning; the remaining sources still work.
 ## Build and run
 
 ```sh
-go build -o ssm-manager ./cmd/ssm-manager
-./ssm-manager
+go build -o mars ./cmd/mars
+./mars
 ```
 
 To print the embedded version:
 
 ```sh
-./ssm-manager --version
+./mars --version
 ```
 
 Unreleased local builds report `dev`. Stable release binaries are published
@@ -108,8 +108,8 @@ normally `5671`.
 
 See `config.example.yaml` for the complete format. The default location is:
 
-- macOS: `~/Library/Application Support/ssm-manager/config.yaml`
-- Linux: `~/.config/ssm-manager/config.yaml`
+- macOS: `~/Library/Application Support/mars/config.yaml`
+- Linux: `~/.config/mars/config.yaml`
 
 Use `--config path/to/config.yaml` to load another file. When the TUI saves a
 bookmark it creates the file and its parent directory if needed, writes it
@@ -158,5 +158,5 @@ change. See [CONTRIBUTING.md](CONTRIBUTING.md) for the complete workflow.
 
 ## License
 
-ssm-manager is distributed under the GNU General Public License, version 3 or
+mars is distributed under the GNU General Public License, version 3 or
 later. See [LICENSE](LICENSE).

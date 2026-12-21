@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/victorruiz/ssm-manager/internal/awscli"
+	"github.com/fedhinen/mars/internal/awscli"
 )
 
 type fakeLauncher struct {

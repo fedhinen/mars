@@ -65,13 +65,13 @@ jobs:
           )
           for target in "${targets[@]}"; do
             read -r GOOS GOARCH <<< "$target"
-            name="ssm-manager-${VERSION}-${GOOS}-${GOARCH}"
+            name="mars-${VERSION}-${GOOS}-${GOARCH}"
             suffix=""
             if [[ "$GOOS" == "windows" ]]; then suffix=".exe"; fi
             mkdir -p "build/$name"
             CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build \
-              -trimpath -ldflags "-s -w -X github.com/victorruiz/ssm-manager/internal/version.Version=${VERSION}" \
-              -o "build/$name/ssm-manager${suffix}" ./cmd/ssm-manager
+              -trimpath -ldflags "-s -w -X github.com/fedhinen/mars/internal/version.Version=${VERSION}" \
+              -o "build/$name/mars${suffix}" ./cmd/mars
             if [[ "$GOOS" == "windows" ]]; then
               (cd build && zip -qr "../dist/${name}.zip" "$name")
             else

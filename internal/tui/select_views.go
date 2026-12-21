@@ -9,8 +9,8 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/victorruiz/ssm-manager/internal/aws"
-	"github.com/victorruiz/ssm-manager/internal/theme"
+	"github.com/fedhinen/mars/internal/aws"
+	"github.com/fedhinen/mars/internal/theme"
 )
 
 type profileItem struct{ profile aws.Profile }

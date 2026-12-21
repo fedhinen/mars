@@ -7,8 +7,8 @@ import (
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	appconfig "github.com/victorruiz/ssm-manager/internal/config"
-	"github.com/victorruiz/ssm-manager/internal/theme"
+	appconfig "github.com/fedhinen/mars/internal/config"
+	"github.com/fedhinen/mars/internal/theme"
 )
 
 const homeHelp = "[enter] abrir  [/] filtro  [Tab] sesiones  [q] salir"
@@ -133,7 +133,7 @@ func (m *HomeView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *HomeView) View() tea.View {
-	header := m.theme.Header.Render("ssm-manager │ bookmarks")
+	header := m.theme.Header.Render("mars │ bookmarks")
 	content := lipgloss.JoinVertical(lipgloss.Left, header, m.list.View(), m.theme.HelpBar.Render(homeHelp))
 	content = fitBlock(content, max(1, m.width-2))
 	if m.theme.Plain {
@@ -144,7 +144,7 @@ func (m *HomeView) View() tea.View {
 
 func (m *HomeView) SetSize(width, height int) {
 	m.width, m.height = width, height
-	headerHeight := lipgloss.Height(m.theme.Header.Render("ssm-manager │ bookmarks"))
+	headerHeight := lipgloss.Height(m.theme.Header.Render("mars │ bookmarks"))
 	helpHeight := lipgloss.Height(m.theme.HelpBar.Render(homeHelp))
 	m.list.SetSize(max(1, width-2), max(1, height-headerHeight-helpHeight-2))
 }

@@ -11,13 +11,13 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	appaws "github.com/victorruiz/ssm-manager/internal/aws"
-	"github.com/victorruiz/ssm-manager/internal/awscli"
-	"github.com/victorruiz/ssm-manager/internal/cache"
-	appconfig "github.com/victorruiz/ssm-manager/internal/config"
-	"github.com/victorruiz/ssm-manager/internal/ssm"
-	appTUI "github.com/victorruiz/ssm-manager/internal/tui"
-	appversion "github.com/victorruiz/ssm-manager/internal/version"
+	appaws "github.com/fedhinen/mars/internal/aws"
+	"github.com/fedhinen/mars/internal/awscli"
+	"github.com/fedhinen/mars/internal/cache"
+	appconfig "github.com/fedhinen/mars/internal/config"
+	"github.com/fedhinen/mars/internal/ssm"
+	appTUI "github.com/fedhinen/mars/internal/tui"
+	appversion "github.com/fedhinen/mars/internal/version"
 )
 
 // sessionLauncher starts SSM sessions through the AWS CLI. Inventory and
@@ -53,7 +53,7 @@ func NewRootCommand() *cobra.Command {
 	defaultConfigPath, _ := appconfig.DefaultPath()
 
 	cmd := &cobra.Command{
-		Use:           "ssm-manager",
+		Use:           "mars",
 		Short:         "Connect to EC2 instances using AWS Systems Manager",
 		Version:       appversion.Version,
 		SilenceUsage:  true,
@@ -128,7 +128,7 @@ func (a application) run(ctx context.Context) error {
 }
 
 func (a application) runTUI(ctx context.Context, cfg appconfig.Config) error {
-	store, err := cache.New("ssm-manager", a.cacheTTL)
+	store, err := cache.New("mars", a.cacheTTL)
 	if err != nil {
 		return err
 	}

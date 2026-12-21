@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	appaws "github.com/victorruiz/ssm-manager/internal/aws"
-	appconfig "github.com/victorruiz/ssm-manager/internal/config"
+	appaws "github.com/fedhinen/mars/internal/aws"
+	appconfig "github.com/fedhinen/mars/internal/config"
 )
 
 type fakeInventory struct {

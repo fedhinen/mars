@@ -8,8 +8,8 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/victorruiz/ssm-manager/internal/ssm"
-	"github.com/victorruiz/ssm-manager/internal/theme"
+	"github.com/fedhinen/mars/internal/ssm"
+	"github.com/fedhinen/mars/internal/theme"
 )
 
 type panelSession struct {

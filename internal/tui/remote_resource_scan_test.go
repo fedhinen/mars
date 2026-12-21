@@ -8,9 +8,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/victorruiz/ssm-manager/internal/aws"
-	"github.com/victorruiz/ssm-manager/internal/cache"
-	appconfig "github.com/victorruiz/ssm-manager/internal/config"
+	"github.com/fedhinen/mars/internal/aws"
+	"github.com/fedhinen/mars/internal/cache"
+	appconfig "github.com/fedhinen/mars/internal/config"
 )
 
 func typeText(model tea.Model, text string) {

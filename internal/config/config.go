@@ -75,7 +75,7 @@ func DefaultPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("determining user config directory: %w", err)
 	}
-	return filepath.Join(dir, "ssm-manager", "config.yaml"), nil
+	return filepath.Join(dir, "mars", "config.yaml"), nil
 }
 
 func Load(path string) (Config, error) {
