@@ -45,8 +45,13 @@ the active-sessions panel.
 
 Merging a pull request into `main` runs the release workflow. It tests the
 project, increments the patch component of the latest stable `vMAJOR.MINOR.PATCH`
-tag (starting at `v0.1.0`), builds supported platform archives, creates
-checksums, and publishes a GitHub Release.
+tag, builds supported platform archives, creates checksums, and publishes a
+GitHub Release.
+
+The `VERSION` file holds the minimum release version. To start a new minor or
+major line, raise it in the pull request (for example `1.1.0`); the next
+release uses it when it is above the latest tag, and patch increments continue
+from there.
 
 Do not create development or pre-release tags manually. Release tags are
 created by GitHub Actions after a successful merge to `main`.

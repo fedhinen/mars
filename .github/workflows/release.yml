@@ -37,13 +37,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # VERSION holds the minimum release version. Raise it to start a new
+          # minor or major line; otherwise each merge bumps the patch number.
+          floor="v$(tr -d '[:space:]' < VERSION)"
+          if [[ ! "$floor" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "VERSION is not valid SemVer: $floor" >&2
+            exit 1
+          fi
           latest="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n1)"
           if [[ -z "$latest" ]]; then
-            next="v0.1.0"
+            next="$floor"
           elif [[ "$latest" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
             next="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+            # Use the floor when it is above the latest tag.
+            if [[ "$floor" != "$latest" && "$(printf '%s\n%s\n' "$latest" "$floor" | sort -V | tail -n1)" == "$floor" ]]; then
+              next="$floor"
+            fi
           else
             echo "Latest tag is not valid SemVer: $latest" >&2
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/$next" >/dev/null; then
+            echo "Tag $next already exists" >&2
             exit 1
           fi
           echo "tag=$next" >> "$GITHUB_OUTPUT"
