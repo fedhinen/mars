@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,17 @@ func New(appName string, ttl time.Duration) (Store, error) {
 		return Store{}, fmt.Errorf("determining cache directory: %w", err)
 	}
 	return Store{Dir: filepath.Join(dir, appName), TTL: ttl}, nil
+}
+
+// Key builds a cache key from parts such as kind, profile and region. Each part
+// is escaped so path separators and ".." in user-supplied values (AWS profile
+// names can contain almost anything) never reach the file name.
+func Key(parts ...string) string {
+	escaped := make([]string, len(parts))
+	for i, part := range parts {
+		escaped[i] = strings.ReplaceAll(url.PathEscape(part), ".", "%2E")
+	}
+	return strings.Join(escaped, "-")
 }
 
 func (s Store) Load(key string, destination any) (bool, error) {

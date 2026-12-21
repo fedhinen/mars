@@ -4,12 +4,15 @@ package ssm
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"sync"
 	"time"
 
-	"github.com/victorruiz/ssm-manager/internal/awscli"
+	"github.com/fedhinen/mars/internal/awscli"
 )
 
 type Spec = awscli.SessionSpec
@@ -49,6 +52,14 @@ func (m *Manager) ShellCommand(ctx context.Context, spec Spec) (*exec.Cmd, error
 }
 
 func (m *Manager) Start(ctx context.Context, id string, spec Spec) (Session, error) {
+	if spec.Type != "shell" && spec.LocalPort > 0 {
+		if owner, busy := m.localPortOwner(spec.LocalPort); busy {
+			return Session{}, fmt.Errorf("puerto local %d ya lo usa la sesión %s", spec.LocalPort, owner)
+		}
+		if err := CheckLocalPort(spec.LocalPort); err != nil {
+			return Session{}, err
+		}
+	}
 	// Each tunnel gets its own cancellation branch. WithoutCancel lets a tunnel
 	// survive a temporary TUI operation while Kill still has precise ownership.
 	sessionCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -115,4 +126,35 @@ func (m *Manager) Close() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// CheckLocalPort reports whether a local TCP port can be bound on loopback.
+func CheckLocalPort(port int) error {
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return fmt.Errorf("local port %d is unavailable: %w", port, err)
+	}
+	if err := listener.Close(); err != nil {
+		return fmt.Errorf("checking local port %d: %w", port, err)
+	}
+	return nil
+}
+
+func (m *Manager) localPortOwner(port int) (string, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, entry := range m.sessions {
+		if entry.session.Spec.LocalPort == port {
+			return sessionLabel(entry.session.Spec), true
+		}
+	}
+	return "", false
+}
+
+func sessionLabel(spec Spec) string {
+	label := spec.InstanceID
+	if spec.Host != "" {
+		label = fmt.Sprintf("%s (%s:%d)", label, spec.Host, spec.RemotePort)
+	}
+	return label
 }

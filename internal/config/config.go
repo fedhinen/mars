@@ -75,7 +75,7 @@ func DefaultPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("determining user config directory: %w", err)
 	}
-	return filepath.Join(dir, "ssm-manager", "config.yaml"), nil
+	return filepath.Join(dir, "mars", "config.yaml"), nil
 }
 
 func Load(path string) (Config, error) {
@@ -128,6 +128,12 @@ func Save(path string, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("encoding config: %w", err)
 	}
+	return writeFileAtomic(path, contents)
+}
+
+// writeFileAtomic replaces path with contents through a 0600 temporary file
+// in the same directory, so readers never see a partial config.
+func writeFileAtomic(path string, contents []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("creating config directory %q: %w", dir, err)
@@ -182,6 +188,30 @@ func (c *Config) FinishHistory(id, status string, endedAt time.Time) {
 			c.History[index].EndedAt = &endedAt
 			return
 		}
+	}
+}
+
+// Label describes a bookmark in one line for selection lists.
+func (b Bookmark) Label() string {
+	instance := b.InstanceName
+	if instance == "" {
+		instance = b.InstanceID
+	}
+	switch b.Type {
+	case SessionTypeShell:
+		return fmt.Sprintf("%-20s shell         %s", b.Name, instance)
+	case SessionTypeForward:
+		return fmt.Sprintf(
+			"%-20s port-forward  localhost:%d -> %s:%d",
+			b.Name, b.LocalPort, instance, b.RemotePort,
+		)
+	case SessionTypeRemoteHost:
+		return fmt.Sprintf(
+			"%-20s remote-host   localhost:%d -> %s:%d via %s",
+			b.Name, b.LocalPort, b.Host, b.RemotePort, instance,
+		)
+	default:
+		return b.Name
 	}
 }
 

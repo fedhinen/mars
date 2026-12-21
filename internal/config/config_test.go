@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -124,5 +125,42 @@ func TestSaveMultiTunnelBookmark(t *testing.T) {
 	}
 	if got := len(loaded.Bookmarks[0].Tunnels); got != 2 {
 		t.Fatalf("loaded tunnels = %d, want 2", got)
+	}
+}
+
+func TestBookmarkLabel(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		bookmark Bookmark
+		contains string
+	}{
+		{
+			name:     "shell",
+			bookmark: Bookmark{Name: "api", Type: SessionTypeShell, InstanceName: "api-dev"},
+			contains: "api-dev",
+		},
+		{
+			name: "remote host",
+			bookmark: Bookmark{
+				Name: "orders", Type: SessionTypeRemoteHost,
+				InstanceName: "bastion", Host: "db.internal", RemotePort: 5432, LocalPort: 15432,
+			},
+			contains: "localhost:15432 -> db.internal:5432 via bastion",
+		},
+		{
+			name:     "falls back to instance ID",
+			bookmark: Bookmark{Name: "api", Type: SessionTypeShell, InstanceID: "i-001"},
+			contains: "i-001",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tt.bookmark.Label(); !strings.Contains(got, tt.contains) {
+				t.Errorf("Label() = %q, want to contain %q", got, tt.contains)
+			}
+		})
 	}
 }

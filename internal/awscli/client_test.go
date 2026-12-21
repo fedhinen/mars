@@ -10,86 +10,6 @@ import (
 	"time"
 )
 
-func TestClient_DiscoverRemoteHosts(t *testing.T) {
-	t.Parallel()
-	script := `#!/bin/sh
-case "$1 $2" in
-  "rds describe-db-instances")
-    echo '[["orders","postgres","orders.internal",5432,"vpc-1"],["other","mysql","other.internal",3306,"vpc-2"]]'
-    ;;
-  "rds describe-db-subnet-groups")
-    echo '[["rds-vpc-1","vpc-1"]]'
-    ;;
-  "rds describe-db-clusters")
-    echo '[["orders-cluster","aurora-postgresql","orders-w.internal","orders-r.internal",5432,"rds-vpc-1"]]'
-    ;;
-  "docdb describe-db-instances")
-    echo '[["documents","docdb","documents.internal",27017,"vpc-1"],["wrong-aurora","aurora-postgresql","wrong.internal",5432,"vpc-1"]]'
-    ;;
-  "docdb describe-db-subnet-groups")
-    echo '[["docdb-vpc-1","vpc-1"]]'
-    ;;
-  "docdb describe-db-clusters")
-    echo '[["documents-cluster","docdb","documents-w.internal","documents-r.internal",27017,"docdb-vpc-1"],["wrong-cluster","aurora-postgresql","wrong-w.internal","wrong-r.internal",5432,"docdb-vpc-1"]]'
-    ;;
-  "elasticache describe-cache-subnet-groups")
-    echo '[["cache-vpc-1","vpc-1"]]'
-    ;;
-  "elasticache describe-cache-clusters")
-    echo '[["redis-main","redis","cache-vpc-1",null,null,"redis.internal",6379]]'
-    ;;
-  "mq list-brokers")
-    echo '[["broker-1","events","RabbitMQ"]]'
-    ;;
-  "mq describe-broker")
-    echo '{"BrokerInstances":[{"ConsoleURL":"https://events.mq.internal","Endpoints":["amqps://events.mq.internal:5671"]}],"SubnetIds":["subnet-1"]}'
-    ;;
-  "ec2 describe-subnets")
-    echo '[["vpc-1"]]'
-    ;;
-  *)
-    echo "unexpected command: $1 $2" >&2
-    exit 1
-    ;;
-esac
-`
-	client := newScriptClient(t, script)
-
-	result := client.DiscoverRemoteHosts(context.Background(), "dev", "us-east-1", "vpc-1")
-	if len(result.Warnings) != 0 {
-		t.Fatalf("DiscoverRemoteHosts() warnings = %v, want none", result.Warnings)
-	}
-	if len(result.Hosts) != 9 {
-		t.Fatalf("DiscoverRemoteHosts() hosts = %#v, want 9", result.Hosts)
-	}
-	foundServices := map[string]bool{}
-	foundNames := map[string]bool{}
-	for _, host := range result.Hosts {
-		foundServices[host.Service] = true
-		foundNames[host.Name] = true
-		if host.VPCID != "vpc-1" {
-			t.Errorf("discovered host %q VPC = %q, want vpc-1", host.Name, host.VPCID)
-		}
-		isDocumentDB := host.Service == "DocumentDB" || host.Service == "DocumentDB cluster"
-		if isDocumentDB && host.Engine != "docdb" {
-			t.Errorf("DocumentDB host %q has engine %q, want docdb", host.Name, host.Engine)
-		}
-		if host.Service == "Amazon MQ console" && host.Port != 15671 {
-			t.Errorf("Amazon MQ console port = %d, want 15671", host.Port)
-		}
-	}
-	for _, name := range []string{"orders-cluster (W)", "orders-cluster (R1)"} {
-		if !foundNames[name] {
-			t.Errorf("DiscoverRemoteHosts() did not return Aurora endpoint %q", name)
-		}
-	}
-	for _, service := range []string{"RDS instance", "Aurora cluster", "Amazon MQ", "Amazon MQ console"} {
-		if !foundServices[service] {
-			t.Errorf("DiscoverRemoteHosts() did not return service %q", service)
-		}
-	}
-}
-
 func TestClient_ShellExitCode(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -147,9 +67,45 @@ func TestClient_StopBackgroundReportsCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-session.Done:
+	case err := <-session.Done:
+		if err != nil {
+			t.Fatalf("stopped background process reported error: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("stopped background process did not report completion")
+	}
+}
+
+func TestClient_StartBackgroundReportsFailureOutput(t *testing.T) {
+	t.Parallel()
+	client := newScriptClient(t, "#!/bin/sh\necho 'bind: address already in use' >&2\nexit 1\n")
+	session, err := client.StartBackground(context.Background(), SessionSpec{
+		Type: "port-forward", Profile: "", Region: "us-east-1", InstanceID: "i-001",
+		RemotePort: 5432, LocalPort: 5432,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-session.Done:
+		if err == nil || !strings.Contains(err.Error(), "bind: address already in use") {
+			t.Fatalf("background failure error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed background process did not report completion")
+	}
+}
+
+func TestTailBufferKeepsLastLines(t *testing.T) {
+	t.Parallel()
+	tail := &tailBuffer{}
+	_, _ = tail.Write([]byte(strings.Repeat("x", 2*tailBufferLimit) + "\n"))
+	_, _ = tail.Write([]byte("one\n\ntwo\nthree\n  four  \n"))
+	if got := len(tail.data); got > tailBufferLimit {
+		t.Fatalf("tail retained %d bytes, limit %d", got, tailBufferLimit)
+	}
+	if got := tail.lastLines(3); got != "two | three | four" {
+		t.Fatalf("lastLines(3) = %q", got)
 	}
 }
 
@@ -165,16 +121,16 @@ if [ ! -f "` + statePath + `" ]; then
   echo "The SSO session associated with this profile has expired or is otherwise invalid." >&2
   exit 1
 fi
-echo '["mx-central-1"]'
+echo '{"Account":"123"}'
 `
 	client := newScriptClient(t, script)
 
-	regions, err := client.Regions(context.Background(), "dev-sso")
+	output, err := client.output(context.Background(), "sts", "get-caller-identity", "--profile", "dev-sso")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(regions) != 1 || regions[0] != "mx-central-1" {
-		t.Fatalf("Regions() = %v, want [mx-central-1]", regions)
+	if !strings.Contains(string(output), `"Account"`) {
+		t.Fatalf("output() = %q, want the retried response", output)
 	}
 }
 
@@ -182,9 +138,9 @@ func TestClient_NonSSOAuthErrorDoesNotRequestLogin(t *testing.T) {
 	t.Parallel()
 	client := newScriptClient(t, "#!/bin/sh\necho 'Unable to locate credentials' >&2\nexit 1\n")
 
-	_, err := client.Regions(context.Background(), "dev")
+	_, err := client.output(context.Background(), "sts", "get-caller-identity", "--profile", "dev")
 	if err == nil || !strings.Contains(err.Error(), "Unable to locate credentials") {
-		t.Fatalf("Regions() error = %v, want original credential error", err)
+		t.Fatalf("output() error = %v, want original credential error", err)
 	}
 }
 
@@ -229,11 +185,11 @@ func TestClient_SSOLoginPublishesProcessOutput(t *testing.T) {
 	client.events = make(chan ProcessEvent, 4)
 	var stdout bytes.Buffer
 	client.Stdout = &stdout
-	if err := client.ssoLogin(context.Background(), "dev"); err != nil {
+	if err := client.SSOLogin(context.Background(), "dev"); err != nil {
 		t.Fatal(err)
 	}
 	if stdout.Len() != 0 {
-		t.Fatalf("ssoLogin wrote raw output to TUI writer: %q", stdout.String())
+		t.Fatalf("SSOLogin wrote raw output to TUI writer: %q", stdout.String())
 	}
 	started := <-client.events
 	output := <-client.events

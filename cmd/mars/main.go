@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/victorruiz/ssm-manager/internal/cli"
+	"github.com/fedhinen/mars/internal/cli"
 )
 
 func main() {

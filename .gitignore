@@ -1,9 +1,13 @@
 # Local build output
-/ssm-manager
+/mars
+/bin/
 
 # Local installers
 /AWSCLIV2.pkg
 
 # Agent-local configuration
 /.agents/
+/.claude/
+/.codegraph/
+/.kiro/
 /skills-lock.json
