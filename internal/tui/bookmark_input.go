@@ -7,7 +7,6 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	appconfig "github.com/fedhinen/mars/internal/config"
 	"github.com/fedhinen/mars/internal/ssm"
 	"github.com/fedhinen/mars/internal/theme"
@@ -38,12 +37,12 @@ func NewBookmarkNameInput(
 	input.CharLimit = 64
 	input.SetWidth(40)
 	input.SetValue(suggestBookmarkName(bookmark))
-	styles := input.Styles()
-	styles.Focused.Text = palette.Input
-	styles.Focused.Prompt = palette.Input
-	input.SetStyles(styles)
+	input.Prompt = ""
+	input.SetStyles(inputStyles(input, palette))
 	input.Focus()
-	return &BookmarkNameInput{theme: palette, bookmark: bookmark, name: input, validate: validate, width: 58}
+	return &BookmarkNameInput{
+		theme: palette, bookmark: bookmark, name: input, validate: validate, width: dialogWidth(0),
+	}
 }
 
 func bookmarkFromSession(session ssm.Session, instanceName string) appconfig.Bookmark {
@@ -78,8 +77,8 @@ func (m *BookmarkNameInput) Init() tea.Cmd { return textinput.Blink }
 func (m *BookmarkNameInput) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch value := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = min(64, max(40, value.Width-8))
-		m.name.SetWidth(m.width - 8)
+		m.width = dialogWidth(value.Width)
+		m.name.SetWidth(m.width - 18)
 		return m, nil
 	case tea.KeyPressMsg:
 		switch value.String() {
@@ -111,19 +110,12 @@ func (m *BookmarkNameInput) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *BookmarkNameInput) View() tea.View {
 	target := fmt.Sprintf("%s → localhost:%d", displayBookmarkTarget(m.bookmark), m.bookmark.LocalPort)
-	body := lipgloss.JoinVertical(
-		lipgloss.Left,
-		m.theme.Header.Render("Guardar sesión como bookmark"),
-		m.theme.Muted.Render(target),
-		"",
-		"nombre: "+m.name.View(),
-		m.theme.Danger.Render(m.err),
-		m.theme.HelpBar.Render("[enter] guardar  [esc] cancelar"),
-	)
-	if m.theme.Plain {
-		return tea.NewView(body)
+	lines := []string{m.theme.Muted.Render(target), "", formLabel(m.theme, "nombre", true) + "  " + m.name.View()}
+	if m.err != "" {
+		lines = append(lines, "", m.theme.Danger.Render("✗ "+m.err))
 	}
-	return tea.NewView(m.theme.Border.Width(m.width).Padding(1, 2).Render(body))
+	lines = append(lines, "", renderHints(m.theme, "enter", "guardar", "esc", "cancelar"))
+	return tea.NewView(renderDialog(m.theme, m.width, "Guardar sesión como bookmark", lines...))
 }
 
 func displayBookmarkTarget(bookmark appconfig.Bookmark) string {

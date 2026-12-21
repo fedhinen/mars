@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spf13/cobra"
 	appaws "github.com/fedhinen/mars/internal/aws"
 	"github.com/fedhinen/mars/internal/awscli"
 	"github.com/fedhinen/mars/internal/cache"
@@ -18,6 +17,7 @@ import (
 	"github.com/fedhinen/mars/internal/ssm"
 	appTUI "github.com/fedhinen/mars/internal/tui"
 	appversion "github.com/fedhinen/mars/internal/version"
+	"github.com/spf13/cobra"
 )
 
 // sessionLauncher starts SSM sessions through the AWS CLI. Inventory and

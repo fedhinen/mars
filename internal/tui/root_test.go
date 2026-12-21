@@ -73,14 +73,23 @@ func TestRootPushesRegionWhenProfileHasNoDefault(t *testing.T) {
 	}
 }
 
-func TestSessionsPanelToggleDoesNotChangeStack(t *testing.T) {
+func TestTabMovesFocusToSessionsWithoutChangingStack(t *testing.T) {
 	t.Parallel()
 	root := newTestRoot(t)
 	root.Update(profileChosen(aws.Profile{Name: "prod", Region: "us-east-1"}))
 	before := len(root.stack)
 	root.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	if !root.panelVisible || len(root.stack) != before {
-		t.Fatalf("panel=%v stack=%d, want visible and %d", root.panelVisible, len(root.stack), before)
+	if root.focus != focusList {
+		t.Fatal("tab focused the sessions panel without sessions")
+	}
+	root.panel.Add(ssm.Session{ID: "s1"}, "web", "")
+	root.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if root.focus != focusSessions || len(root.stack) != before {
+		t.Fatalf("focus=%v stack=%d, want sessions and %d", root.focus, len(root.stack), before)
+	}
+	root.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if root.focus != focusList {
+		t.Fatal("second tab did not return the focus to the list")
 	}
 }
 
@@ -106,7 +115,11 @@ func TestRegionShortcutReplacesInstanceListAndForcesRefresh(t *testing.T) {
 	t.Parallel()
 	root := newTestRoot(t)
 	root.Update(profileChosen(aws.Profile{Name: "prod", Region: "us-east-1"}))
-	root.Update(tea.KeyPressMsg{Code: 'R', Text: "R"})
+	_, cmd := root.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	if cmd == nil {
+		t.Fatal("g on the instance list returned nil cmd")
+	}
+	root.Update(cmd())
 	if _, ok := root.top().(*RegionSelect); !ok {
 		t.Fatalf("top = %T, want *RegionSelect", root.top())
 	}
@@ -130,20 +143,24 @@ func TestKilledSessionIsRemovedFromPanelImmediately(t *testing.T) {
 	}
 }
 
-func TestProfileAndRegionSelectorsUseFullTerminalSize(t *testing.T) {
+func TestProfileAndRegionSelectorsUseTheWholeBody(t *testing.T) {
 	t.Parallel()
 	root := newTestRoot(t)
 	root.Update(profilesLoaded{profiles: []aws.Profile{{Name: "prod"}, {Name: "staging"}}})
 	root.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	body := root.layoutViews()
+	if body < 30 {
+		t.Fatalf("body height = %d, want most of the 40 lines", body)
+	}
 	profile := root.top().(*ProfileSelect)
-	if profile.list.Width() != 120 || profile.list.Height() != 40 {
-		t.Fatalf("profile list size = %dx%d, want 120x40", profile.list.Width(), profile.list.Height())
+	if profile.list.Width() != 120 || profile.list.Height() != body {
+		t.Fatalf("profile list size = %dx%d, want 120x%d", profile.list.Width(), profile.list.Height(), body)
 	}
 	root.Update(profileChosen(aws.Profile{Name: "prod"}))
 	root.Update(regionsLoaded{regions: []string{"us-east-1", "eu-west-1", "mx-central-1"}})
 	region := root.top().(*RegionSelect)
-	if region.list.Width() != 120 || region.list.Height() != 40 {
-		t.Fatalf("region list size = %dx%d, want 120x40", region.list.Width(), region.list.Height())
+	if region.list.Width() != 120 || region.list.Height() != body {
+		t.Fatalf("region list size = %dx%d, want 120x%d", region.list.Width(), region.list.Height(), body)
 	}
 }
 
@@ -161,7 +178,7 @@ func TestResponsiveLayoutsStayWithinTerminalWidth(t *testing.T) {
 			ID: "i-0123456789", Name: "a-very-long-production-instance-name",
 			Type: "t3.medium", State: "running", SSMAvailable: true,
 		}}})
-		root.panelVisible = true
+		root.panel.Add(ssm.Session{ID: "s1"}, "web", "")
 		for _, statusText := range []string{"", strings.Repeat("puerto local ocupado: bind: address already in use ", 8)} {
 			root.setStatus(statusError, statusText)
 			view := root.render()

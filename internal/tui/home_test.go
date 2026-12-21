@@ -88,17 +88,16 @@ func TestExploreFromHomeAndEscReturns(t *testing.T) {
 	}
 }
 
-func TestEscOnBaseProfileSelectQuits(t *testing.T) {
+func TestEscOnBaseProfileSelectStays(t *testing.T) {
 	t.Parallel()
 	root := newTestRoot(t)
 	root.Update(profilesLoaded{profiles: []aws.Profile{{Name: "prod"}}})
 	_, cmd := root.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	_, cmd = root.Update(cmd())
-	if cmd == nil {
-		t.Fatal("esc on base ProfileSelect returned nil cmd")
+	if _, cmd = root.Update(cmd()); cmd != nil {
+		t.Fatal("esc on base ProfileSelect returned a command (quit)")
 	}
-	if _, quit := cmd().(tea.QuitMsg); !quit {
-		t.Fatal("esc on base ProfileSelect did not quit")
+	if _, ok := root.top().(*ProfileSelect); !ok || len(root.stack) != 1 {
+		t.Fatalf("top = %T (stack %d), want the base *ProfileSelect", root.top(), len(root.stack))
 	}
 }
 
@@ -135,8 +134,8 @@ func TestBookmarkWithTunnelsStartsEachTunnelOnce(t *testing.T) {
 	instance := aws.Instance{ID: "i-001", Name: "bastion"}
 	root.Update(sessionStarted{instance: instance, label: "stack-dev/db", session: ssm.Session{ID: "a"}})
 	root.Update(sessionStarted{instance: instance, label: "stack-dev/redis", session: ssm.Session{ID: "b"}})
-	if root.starting != 0 || !root.panelVisible {
-		t.Fatalf("starting=%d panel=%v, want 0/visible", root.starting, root.panelVisible)
+	if root.starting != 0 || root.panel.Len() != 2 {
+		t.Fatalf("starting=%d sessions=%d, want 0/2", root.starting, root.panel.Len())
 	}
 	root.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	view := root.render()
@@ -167,16 +166,20 @@ func TestBookmarkRequestsLabels(t *testing.T) {
 	}
 }
 
-func TestHomePanelTogglesAndFitsTerminal(t *testing.T) {
+func TestHomePanelFocusAndFitsTerminal(t *testing.T) {
 	t.Parallel()
 	root := newBookmarkRoot(t, false)
 	root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if strings.Contains(root.render(), "sesiones (") {
+		t.Fatal("panel rendered without sessions")
+	}
+	root.panel.Add(ssm.Session{ID: "s1"}, "web", "")
 	root.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	if !root.panelVisible {
-		t.Fatal("tab on home did not show the sessions panel")
+	if root.focus != focusSessions {
+		t.Fatal("tab on home did not focus the sessions panel")
 	}
 	view := root.render()
-	if !strings.Contains(view, "sesiones activas") {
+	if !strings.Contains(view, "sesiones (1)") {
 		t.Fatal("panel not rendered under the home view")
 	}
 	if height := lipgloss.Height(view); height > 24 {
@@ -193,7 +196,6 @@ func TestPanelKeysIgnoredWhileFiltering(t *testing.T) {
 	t.Parallel()
 	root := newBookmarkRoot(t, false)
 	root.panel.Add(ssm.Session{ID: "s1"}, "web", "")
-	root.panelVisible = true
 	root.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	root.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	if root.stopping["s1"] {

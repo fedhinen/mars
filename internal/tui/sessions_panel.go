@@ -5,9 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/viewport"
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/fedhinen/mars/internal/ssm"
 	"github.com/fedhinen/mars/internal/theme"
 )
@@ -27,61 +26,100 @@ func (p panelSession) name() string {
 	return p.instanceName
 }
 
+// SessionsPanel lists the background sessions under the base view. Root
+// shows it while there are sessions; it takes keys only when focused (tab).
 type SessionsPanel struct {
 	theme    theme.Theme
-	viewport viewport.Model
 	sessions []panelSession
 	cursor   int
+	offset   int
+	focused  bool
 	now      time.Time
 	width    int
 	height   int
 }
 
 func NewSessionsPanel(palette theme.Theme) SessionsPanel {
-	return SessionsPanel{
-		theme: palette, viewport: viewport.New(viewport.WithWidth(1), viewport.WithHeight(1)),
-		sessions: []panelSession{}, now: time.Now(),
-	}
+	return SessionsPanel{theme: palette, sessions: []panelSession{}, now: time.Now(), height: 3}
 }
 
-func (m SessionsPanel) Init() tea.Cmd { return m.viewport.Init() }
+func (m SessionsPanel) Init() tea.Cmd { return nil }
 
 func (m SessionsPanel) Update(msg tea.Msg) (SessionsPanel, tea.Cmd) {
-	if key, ok := msg.(tea.KeyPressMsg); ok {
-		switch key.String() {
-		case "j", "down":
+	if press, ok := msg.(tea.KeyPressMsg); ok {
+		switch {
+		case key.Matches(press, keyDown):
 			m.cursor = min(m.cursor+1, max(0, len(m.sessions)-1))
-			m.refresh()
-			return m, nil
-		case "k", "up":
+		case key.Matches(press, keyUp):
 			m.cursor = max(0, m.cursor-1)
-			m.refresh()
-			return m, nil
 		}
+		m.scroll()
 	}
-	var cmd tea.Cmd
-	m.viewport, cmd = m.viewport.Update(msg)
-	return m, cmd
+	return m, nil
+}
+
+// Len is the number of active sessions.
+func (m *SessionsPanel) Len() int { return len(m.sessions) }
+
+// rows is how many session rows fit under the title.
+func (m *SessionsPanel) rows() int { return max(1, m.height-1) }
+
+// scroll keeps the cursor inside the visible window.
+func (m *SessionsPanel) scroll() {
+	rows := m.rows()
+	if m.cursor < m.offset {
+		m.offset = m.cursor
+	}
+	if m.cursor >= m.offset+rows {
+		m.offset = m.cursor - rows + 1
+	}
+	m.offset = max(0, min(m.offset, len(m.sessions)-rows))
 }
 
 func (m SessionsPanel) View() tea.View {
-	content := lipgloss.JoinVertical(
-		lipgloss.Left,
-		m.theme.Header.Render("sesiones activas"),
-		m.viewport.View(),
-		m.theme.HelpBar.Render("[x] kill  [b] guardar bookmark  [j/k] seleccionar  [Tab] ocultar"),
-	)
-	content = fitBlock(content, max(1, m.width-2))
-	if m.theme.Plain {
-		return tea.NewView(content)
+	title := fmt.Sprintf("sesiones (%d)", len(m.sessions))
+	if m.focused {
+		title = m.theme.Accent.Render(title)
+	} else {
+		title = m.theme.Muted.Render(title)
 	}
-	return tea.NewView(m.theme.Border.Width(max(1, m.width-2)).Render(content))
+	lines := []string{title}
+	nameWidth, typeWidth, timeWidth := 24, 0, 8
+	typeWidth = flexWidth(m.width, 10, 1, nameWidth, timeWidth)
+	end := min(len(m.sessions), m.offset+m.rows())
+	for index := m.offset; index < end; index++ {
+		entry := m.sessions[index]
+		lines = append(lines, renderRow(
+			m.theme, m.width, m.focused && index == m.cursor,
+			cell{text: "●", width: 1, style: m.theme.Success},
+			cell{text: entry.name(), width: nameWidth},
+			cell{text: sessionTarget(entry.session.Spec), width: typeWidth, style: m.theme.Muted},
+			cell{text: elapsed(m.now.Sub(entry.session.StartedAt)), width: timeWidth, style: m.theme.Muted, right: true},
+		))
+	}
+	return tea.NewView(fitBlock(strings.Join(lines, "\n"), max(1, m.width)))
+}
+
+// sessionTarget describes what a session connects to.
+func sessionTarget(spec ssm.Spec) string {
+	switch spec.Type {
+	case "port-forward":
+		return fmt.Sprintf("localhost:%d → %d", spec.LocalPort, spec.RemotePort)
+	case "remote-host":
+		return fmt.Sprintf("localhost:%d → %s:%d", spec.LocalPort, spec.Host, spec.RemotePort)
+	}
+	return "shell"
+}
+
+// HelpKeys lists the panel shortcuts shown while it is focused.
+func (m *SessionsPanel) HelpKeys() []key.Binding {
+	return []key.Binding{keyKill, keyMark, bind("esc", "volver a la lista", "esc")}
 }
 
 func (m *SessionsPanel) Add(session ssm.Session, instanceName, label string) {
 	m.sessions = append(m.sessions, panelSession{session: session, instanceName: instanceName, label: label})
 	m.cursor = len(m.sessions) - 1
-	m.refresh()
+	m.scroll()
 }
 
 func (m *SessionsPanel) Remove(id string) {
@@ -93,7 +131,7 @@ func (m *SessionsPanel) Remove(id string) {
 		break
 	}
 	m.cursor = min(m.cursor, max(0, len(m.sessions)-1))
-	m.refresh()
+	m.scroll()
 }
 
 func (m *SessionsPanel) SelectedID() string {
@@ -121,49 +159,19 @@ func (m *SessionsPanel) Done(id string) <-chan error {
 	return nil
 }
 
+// SetSize sets the width and the total height (title plus rows).
 func (m *SessionsPanel) SetSize(width, height int) {
-	m.width, m.height = width, height
-	m.viewport.SetWidth(max(1, width-4))
-	m.viewport.SetHeight(max(1, height-4))
-	m.refresh()
+	m.width, m.height = width, max(2, height)
+	m.scroll()
 }
 
-func (m *SessionsPanel) SetNow(now time.Time) {
-	m.now = now
-	m.refresh()
-}
+// SetFocused shows the cursor and highlights the title while the panel has
+// the keyboard.
+func (m *SessionsPanel) SetFocused(focused bool) { m.focused = focused }
 
-func (m *SessionsPanel) SetTheme(value theme.Theme) {
-	m.theme = value
-	m.refresh()
-}
+func (m *SessionsPanel) SetNow(now time.Time) { m.now = now }
 
-func (m *SessionsPanel) refresh() {
-	lines := make([]string, 0, max(1, len(m.sessions)))
-	for index, entry := range m.sessions {
-		spec := entry.session.Spec
-		typeLabel := "shell"
-		if spec.Type == "port-forward" {
-			typeLabel = fmt.Sprintf("fwd %d→%d", spec.LocalPort, spec.RemotePort)
-		}
-		if spec.Type == "remote-host" {
-			typeLabel = fmt.Sprintf("fwd %d→%s:%d", spec.LocalPort, spec.Host, spec.RemotePort)
-		}
-		line := fmt.Sprintf(
-			"● %-20s %-30s %s    [x] kill",
-			fit(entry.name(), 20), fit(typeLabel, 30), elapsed(m.now.Sub(entry.session.StartedAt)),
-		)
-		line = m.theme.Success.Render(line)
-		if index == m.cursor {
-			line = m.theme.Selected.Render(line)
-		}
-		lines = append(lines, line)
-	}
-	if len(lines) == 0 {
-		lines = append(lines, m.theme.Muted.Render("No hay sesiones activas"))
-	}
-	m.viewport.SetContent(strings.Join(lines, "\n"))
-}
+func (m *SessionsPanel) SetTheme(value theme.Theme) { m.theme = value }
 
 func elapsed(duration time.Duration) string {
 	if duration < 0 {

@@ -51,20 +51,33 @@ one appears in the sessions panel as `bookmark/tunnel`. `Enter` on the explore
 entry opens the profile selector, and `Esc` there returns to the home view.
 Without bookmarks the TUI opens directly on the profile selector.
 
+Every screen shares the same minimal layout: a header with the current path
+(`mars › profile › region`) and list metadata, the view's content, the
+sessions panel (only while sessions are running), a status line and a footer
+with the shortcuts available in that context. Shortcuts are lowercase:
+
 - `j`/`k` or up/down moves the current selection; `Enter` selects
-- `Esc` pops the current view
 - `/` starts fuzzy filtering; global shortcuts are ignored while typing a filter
-- `p` opens direct port forwarding; `r` scans remote resources
-- `Tab` toggles the active-session split in the home view and the instance list
-- `x` kills the selected session while that split is visible
-- `b` saves the selected session as a bookmark while that split is visible
-- `Ctrl+R` bypasses the cache and refreshes the current inventory
-- `q` exits from the home view, profile selector, or instance list
+- `Esc` clears an applied filter, otherwise returns to the previous view (the
+  base view never exits on `Esc`)
+- In the instance list: `Enter` opens the action menu, `s` starts a shell,
+  `p` opens direct port forwarding, `h` scans remote hosts, `g` changes the
+  region and `Ctrl+R` bypasses the cache and refreshes the inventory
+- The action menu accepts `s`, `p` and `h` directly as well
+- `Tab` moves the focus between the list and the sessions panel; with the
+  panel focused, `x` stops the selected session, `b` saves it as a bookmark and
+  `Esc` returns to the list
+- `?` toggles the full help
+- `q` exits; with active sessions it asks for confirmation first, because
+  exiting closes them. A second `Ctrl+C` forces the exit
 
 The theme follows the terminal's light/dark background and detected color
-profile, degrading from TrueColor to ANSI. `NO_COLOR`, `--no-color`, and
-`TERM=dumb` produce an unstyled text fallback. Rounded borders are used only
-when styling is available. The minimum supported size is `80x24`.
+profile, degrading from TrueColor to ANSI. Color is used sparingly (an accent
+for focus and the current location, green/red/yellow only for status glyphs)
+and never as the only signal: the selected row is marked with `›`, and state is
+shown with `●`/`○` and `✓`/`✗`. `NO_COLOR`, `--no-color`, and `TERM=dumb`
+produce an unstyled text fallback that keeps those glyphs. Only dialogs have a
+border. The minimum supported size is `80x24`.
 When stdin or stdout is redirected, the CLI automatically falls back to numbered
 prompts so ANSI control sequences never leak into pipelines. Use `--plain` to
 request that mode explicitly.

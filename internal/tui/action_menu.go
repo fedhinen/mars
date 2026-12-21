@@ -5,22 +5,23 @@ import (
 	"strconv"
 	"strings"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/list"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/fedhinen/mars/internal/aws"
 	"github.com/fedhinen/mars/internal/ssm"
 	"github.com/fedhinen/mars/internal/theme"
 )
 
 type actionItem struct {
-	name string
-	kind string
+	name     string
+	kind     string
+	shortcut string
 }
 
 func (i actionItem) Title() string       { return i.name }
-func (i actionItem) Description() string { return "" }
+func (i actionItem) Description() string { return i.shortcut }
 func (i actionItem) FilterValue() string { return i.name }
 
 type ActionMenu struct {
@@ -45,22 +46,24 @@ func NewActionMenu(
 	region string,
 ) *ActionMenu {
 	items := []list.Item{
-		actionItem{name: "Shell", kind: "shell"},
-		actionItem{name: "Port-forward a la instancia", kind: "port-forward"},
-		actionItem{name: "Port-forward a host remoto", kind: "remote-host"},
+		actionItem{name: "Shell", kind: "shell", shortcut: "s"},
+		actionItem{name: "Port-forward a la instancia", kind: "port-forward", shortcut: "p"},
+		actionItem{name: "Port-forward a host remoto", kind: "remote-host", shortcut: "h"},
 	}
-	menu := newList("Acción para "+displayInstance(instance), palette)
+	menu := newCompactList(palette, compactDelegate{theme: palette})
+	menu.SetFilteringEnabled(false)
 	menu.SetItems(items)
-	menu.SetShowFilter(false)
-	menu.SetShowStatusBar(false)
-	menu.SetShowHelp(false)
 	remote := newPortInput("puerto remoto", "8080", palette)
 	local := newPortInput("puerto local", "8080", palette)
-	return &ActionMenu{
+	built := &ActionMenu{
 		theme: palette, instance: instance, profile: profile, region: region,
-		list: menu, remotePort: remote, localPort: local, width: 58,
+		list: menu, remotePort: remote, localPort: local, width: dialogWidth(0),
 	}
+	built.resizeList()
+	return built
 }
+
+func (m *ActionMenu) resizeList() { m.list.SetSize(max(1, m.width-6), len(m.list.Items())) }
 
 func (m *ActionMenu) OpenLocal() {
 	m.form = true
@@ -73,8 +76,8 @@ func (m *ActionMenu) Init() tea.Cmd { return nil }
 func (m *ActionMenu) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch value := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = min(64, max(40, value.Width-8))
-		m.list.SetSize(m.width-6, 8)
+		m.width = dialogWidth(value.Width)
+		m.resizeList()
 	case sessionStartFailed:
 		m.pending = false
 		m.err = value.err.Error()
@@ -93,15 +96,24 @@ func (m *ActionMenu) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.form {
 			return m.updateForm(value)
 		}
-		if value.String() == "enter" {
+		kind := ""
+		switch {
+		case value.String() == "enter":
+			if selected, ok := m.list.SelectedItem().(actionItem); ok {
+				kind = selected.kind
+			}
+		case key.Matches(value, keyShell):
+			kind = "shell"
+		case key.Matches(value, keyForward):
+			kind = "port-forward"
+		case key.Matches(value, keyRemote):
+			kind = "remote-host"
+		}
+		if kind != "" {
 			if m.pending {
 				return m, nil
 			}
-			selected, ok := m.list.SelectedItem().(actionItem)
-			if !ok {
-				return m, nil
-			}
-			switch selected.kind {
+			switch kind {
 			case "shell":
 				return m, m.request("shell", 0, 0)
 			case "port-forward":
@@ -161,24 +173,27 @@ func (m *ActionMenu) request(kind string, remote, local int) tea.Cmd {
 }
 
 func (m *ActionMenu) View() tea.View {
-	body := m.list.View()
-	if m.err != "" {
-		body = lipgloss.JoinVertical(lipgloss.Left, body, m.theme.Danger.Render(m.err))
-	}
+	title := "Acciones · " + displayInstance(m.instance)
 	if m.form {
-		body = lipgloss.JoinVertical(
-			lipgloss.Left,
-			"Port-forward a la instancia",
-			"puerto remoto: "+m.remotePort.View(),
-			"puerto local:  "+m.localPort.View(),
-			m.theme.Danger.Render(m.err),
-			m.theme.HelpBar.Render("[enter] iniciar  [tab] cambiar campo  [esc] volver"),
-		)
+		lines := []string{
+			m.theme.Muted.Render("Port-forward a la instancia"), "",
+			formLabel(m.theme, "puerto remoto", m.focus == 0) + "  " + m.remotePort.View(),
+			formLabel(m.theme, "puerto local ", m.focus == 1) + "  " + m.localPort.View(),
+		}
+		lines = append(lines, m.errorLines()...)
+		lines = append(lines, "", renderHints(m.theme, "enter", "iniciar", "tab", "cambiar campo", "esc", "volver"))
+		return tea.NewView(renderDialog(m.theme, m.width, title, lines...))
 	}
-	if m.theme.Plain {
-		return tea.NewView(body)
+	lines := append([]string{m.list.View()}, m.errorLines()...)
+	lines = append(lines, "", renderHints(m.theme, "enter", "elegir", "esc", "cerrar"))
+	return tea.NewView(renderDialog(m.theme, m.width, title, lines...))
+}
+
+func (m *ActionMenu) errorLines() []string {
+	if m.err == "" {
+		return nil
 	}
-	return tea.NewView(m.theme.Border.Width(m.width).Padding(1, 2).Render(body))
+	return []string{"", m.theme.Danger.Render("✗ " + m.err)}
 }
 
 // Resume re-enables the menu when it becomes the top view again.
@@ -197,11 +212,23 @@ func newPortInput(placeholder, value string, palette theme.Theme) textinput.Mode
 	input.CharLimit = 5
 	input.SetWidth(8)
 	input.SetValue(value)
+	input.Prompt = ""
+	input.SetStyles(inputStyles(input, palette))
+	return input
+}
+
+// inputStyles colors typed text with the input role; the plain theme drops
+// every color, including the input's defaults.
+func inputStyles(input textinput.Model, palette theme.Theme) textinput.Styles {
 	styles := input.Styles()
+	if palette.Plain {
+		styles.Focused = textinput.StyleState{}
+		styles.Blurred = textinput.StyleState{}
+		return styles
+	}
 	styles.Focused.Text = palette.Input
 	styles.Focused.Prompt = palette.Input
-	input.SetStyles(styles)
-	return input
+	return styles
 }
 
 func parsePort(value string) (int, error) {

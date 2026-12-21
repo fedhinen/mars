@@ -38,6 +38,9 @@ type localForwardRequested aws.Instance
 type remoteScanRequested aws.Instance
 type popRequested struct{}
 
+// regionChangeRequested opens the region picker for the current profile.
+type regionChangeRequested struct{}
+
 // exploreRequested opens the AWS profile explorer from the home view.
 type exploreRequested struct{}
 

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/help"
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -51,6 +53,10 @@ const (
 
 const maxStatusLines = 2
 
+// statusTTL is how long info and success messages stay on screen. Errors and
+// progress messages stay until they are replaced.
+const statusTTL = 5 * time.Second
+
 // maxMultilineStatus caps a multi-line status (several dry-run commands).
 const maxMultilineStatus = 8
 
@@ -59,30 +65,41 @@ type status struct {
 	level statusLevel
 	// maxLines overrides maxStatusLines when positive.
 	maxLines int
+	// at is when the status was set; sticky statuses never expire.
+	at     time.Time
+	sticky bool
 }
 
+type focusArea int
+
+const (
+	focusList focusArea = iota
+	focusSessions
+)
+
 type Root struct {
-	ctx          context.Context
-	inventory    aws.Inventory
-	sessions     *ssm.Manager
-	cache        cache.Store
-	theme        theme.Theme
-	env          []string
-	output       io.Writer
-	noColor      bool
-	dryRun       bool
-	width        int
-	height       int
-	dark         bool
-	stack        []tea.Model
-	profile      aws.Profile
-	region       string
-	panel        SessionsPanel
-	panelVisible bool
-	status       status
-	events       <-chan awscli.ProcessEvent
-	now          time.Time
-	stopping     map[string]bool
+	ctx       context.Context
+	inventory aws.Inventory
+	sessions  *ssm.Manager
+	cache     cache.Store
+	theme     theme.Theme
+	env       []string
+	output    io.Writer
+	noColor   bool
+	dryRun    bool
+	width     int
+	height    int
+	dark      bool
+	stack     []tea.Model
+	profile   aws.Profile
+	region    string
+	panel     SessionsPanel
+	focus     focusArea
+	help      help.Model
+	status    status
+	events    <-chan awscli.ProcessEvent
+	now       time.Time
+	stopping  map[string]bool
 	// starting counts sessions requested but not yet reported by
 	// sessionStarted; new requests are ignored while it is positive.
 	starting   int
@@ -117,6 +134,7 @@ func NewRoot(ctx context.Context, options Options) *Root {
 	}
 	root.theme = theme.New(options.Output, options.Env, options.NoColor, root.dark)
 	root.panel = NewSessionsPanel(root.theme)
+	root.help = newHelp(root.theme)
 	if len(options.Config.Bookmarks) > 0 {
 		root.stack = []tea.Model{NewHomeView(root.theme, options.Config.Bookmarks)}
 	} else {
@@ -134,35 +152,19 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		r.width, r.height = value.Width, value.Height
 		r.resizeViews(value)
+		return r, nil
 	case tea.BackgroundColorMsg:
 		r.dark = value.IsDark()
 		r.theme = theme.New(r.output, r.env, r.noColor, r.dark)
 		r.rethemeViews()
 	case tea.KeyPressMsg:
-		if value.String() == "ctrl+c" {
-			return r, tea.Quit
+		if cmd, handled := r.handleKey(value); handled {
+			return r, cmd
 		}
-		if !r.isPanelHostTop() || r.topFiltering() {
-			break
-		}
-		if value.String() == "tab" {
-			r.panelVisible = !r.panelVisible
-			return r, nil
-		}
-		if r.isInstanceTop() && value.String() == "R" {
-			return r, r.changeRegion()
-		}
-		if r.panelVisible {
-			switch value.String() {
-			case "x":
-				return r, r.killSelected()
-			case "b":
-				return r, r.openBookmarkInput()
-			case "j", "down", "k", "up":
-				r.panel, _ = r.panel.Update(value)
-				return r, nil
-			}
-		}
+	case quitConfirmed:
+		return r, tea.Quit
+	case regionChangeRequested:
+		return r, r.changeRegion()
 	case profileChosen:
 		r.profile = aws.Profile(value)
 		if r.profile.Region != "" {
@@ -172,10 +174,12 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return r, r.push(NewRegionSelect(r.ctx, r.inventory, r.theme, r.profile.Name))
 	case regionChosen:
 		r.region = string(value)
-		if r.isInstanceTop() {
+		// Replace the region picker, and the instance list of the previous
+		// region when the picker was opened from it.
+		if _, picker := r.top().(*RegionSelect); picker {
 			r.pop()
 		}
-		if len(r.stack) > 1 {
+		if _, instances := r.top().(*InstanceList); instances {
 			r.pop()
 		}
 		return r, r.push(NewFreshInstanceList(r.ctx, r.inventory, r.cache, r.theme, r.profile.Name, r.region))
@@ -191,12 +195,13 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			r.cfg.TargetsFor(r.profile.Name, r.region),
 		))
 	case popRequested:
-		return r, r.pop()
+		r.pop()
+		return r, nil
 	case bookmarkSaveRequested:
 		r.pop()
 		bookmark := appconfig.Bookmark(value)
 		path := r.configPath
-		r.setStatus(statusInfo, "guardando bookmark…")
+		r.setProgress("guardando bookmark…")
 		return r, func() tea.Msg {
 			return bookmarkSaved{bookmark: bookmark, err: appconfig.AppendBookmark(path, bookmark)}
 		}
@@ -238,7 +243,6 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return r, cmd
 		}
 		r.panel.Add(value.session, displayInstance(value.instance), value.label)
-		r.panelVisible = true
 		started := "sesión iniciada"
 		if value.label != "" {
 			started += ": " + value.label
@@ -248,7 +252,7 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return r, waitSession(value.session)
 	case sessionFinished:
 		r.sessions.Forget(value.id)
-		r.panel.Remove(value.id)
+		r.removeSession(value.id)
 		stopped := r.stopping[value.id]
 		delete(r.stopping, value.id)
 		if stopped && value.err == nil {
@@ -260,7 +264,7 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case sessionKilled:
 		r.sessions.Forget(value.id)
-		r.panel.Remove(value.id)
+		r.removeSession(value.id)
 		r.setStatus(statusSuccess, "sesión detenida")
 	case shellFinished:
 		if value.err != nil && !awscli.IsNormalSessionExit(value.err) {
@@ -274,6 +278,7 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		r.now = time.Time(value)
 		r.panel.SetNow(r.now)
+		r.expireStatus()
 		return r, tick()
 	}
 
@@ -288,50 +293,233 @@ func (r *Root) View() tea.View {
 	return view
 }
 
+// handleKey applies the global shortcuts and the sessions-panel keys. It
+// returns handled=false for keys the top view should receive.
+func (r *Root) handleKey(press tea.KeyPressMsg) (tea.Cmd, bool) {
+	if press.String() == "ctrl+c" {
+		// A second ctrl+c while confirming forces the exit.
+		if _, confirming := r.top().(*Confirm); confirming {
+			return tea.Quit, true
+		}
+		return r.requestQuit(), true
+	}
+	if _, modal := r.top().(modalView); modal || r.topFiltering() {
+		return nil, false
+	}
+	if r.focus == focusSessions && !r.sessionsFocusable() {
+		r.setFocus(focusList)
+	}
+	switch {
+	case key.Matches(press, keyHelp):
+		r.help.ShowAll = !r.help.ShowAll
+		return nil, true
+	case r.help.ShowAll && key.Matches(press, keyBack):
+		r.help.ShowAll = false
+		return nil, true
+	case key.Matches(press, keyQuit):
+		return r.requestQuit(), true
+	case press.String() == "tab" && r.sessionsFocusable():
+		if r.focus == focusSessions {
+			r.setFocus(focusList)
+		} else {
+			r.setFocus(focusSessions)
+		}
+		return nil, true
+	}
+	if r.focus != focusSessions {
+		return nil, false
+	}
+	switch {
+	case key.Matches(press, keyKill):
+		return r.killSelected(), true
+	case key.Matches(press, keyMark):
+		return r.openBookmarkInput(), true
+	case key.Matches(press, keyBack):
+		r.setFocus(focusList)
+		return nil, true
+	}
+	// Every other key stays in the panel while it has the focus.
+	r.panel, _ = r.panel.Update(press)
+	return nil, true
+}
+
+// requestQuit exits at once without sessions; with sessions it asks first,
+// because leaving closes them.
+func (r *Root) requestQuit() tea.Cmd {
+	count := r.panel.Len()
+	if count == 0 {
+		return tea.Quit
+	}
+	message := fmt.Sprintf("Hay %d sesiones activas; se cerrarán al salir.", count)
+	if count == 1 {
+		message = "Hay 1 sesión activa; se cerrará al salir."
+	}
+	return r.push(NewConfirm(r.theme, "¿Salir de mars?", message, quitConfirmed{}))
+}
+
+func (r *Root) setFocus(focus focusArea) {
+	r.focus = focus
+	r.panel.SetFocused(focus == focusSessions)
+}
+
+func (r *Root) removeSession(id string) {
+	r.panel.Remove(id)
+	if r.panel.Len() == 0 {
+		r.setFocus(focusList)
+	}
+}
+
+// sessionsFocusable reports whether tab can move the focus to the panel.
+func (r *Root) sessionsFocusable() bool { return r.isPanelHostTop() && r.panel.Len() > 0 }
+
+// baseIndex is the view drawn full screen: the top view, or the first view
+// under the modal dialogs on top.
+func (r *Root) baseIndex() int {
+	index := len(r.stack) - 1
+	for index > 0 {
+		if _, modal := r.stack[index].(modalView); !modal {
+			break
+		}
+		index--
+	}
+	return index
+}
+
+func (r *Root) showPanel(index int) bool { return r.panel.Len() > 0 && r.isPanelHostAt(index) }
+
 func (r *Root) render() string {
 	if r.width > 0 && (r.width < minimumWidth || r.height < minimumHeight) {
-		return fmt.Sprintf("Terminal demasiado pequeña: %dx%d; mínimo %dx%d", r.width, r.height, minimumWidth, minimumHeight)
+		message := fmt.Sprintf("Terminal demasiado pequeña: %dx%d\nmínimo %dx%d", r.width, r.height, minimumWidth, minimumHeight)
+		return lipgloss.Place(r.width, r.height, lipgloss.Center, lipgloss.Center, message)
 	}
-	r.layoutViews()
-	baseIndex := len(r.stack) - 1
-	if _, modal := r.stack[baseIndex].(modalView); modal && baseIndex > 0 {
-		baseIndex--
+	width := r.layoutWidth()
+	baseIndex := r.baseIndex()
+	bodyHeight := r.layoutViews()
+	view := r.stack[baseIndex]
+	parts := []string{
+		renderHeader(r.theme, width, viewCrumbs(view), viewMeta(view)),
+		renderRule(r.theme, width),
+		padBlock(fitBlock(view.View().Content, width), bodyHeight),
 	}
-	base := r.stack[baseIndex].View().Content
-	if r.panelVisible && r.isPanelHostAt(baseIndex) {
-		base = lipgloss.JoinVertical(lipgloss.Left, base, r.panel.View().Content)
+	if r.showPanel(baseIndex) {
+		parts = append(parts, renderRule(r.theme, width), r.panel.View().Content)
 	}
-	if len(r.stack)-1 != baseIndex {
-		dialog := r.top().View().Content
-		return overlay(base, dialog, r.width, r.height)
-	}
+	parts = append(parts, renderRule(r.theme, width))
 	if line := r.renderStatus(); line != "" {
-		base = lipgloss.JoinVertical(lipgloss.Left, base, line)
+		parts = append(parts, line)
 	}
-	return base
+	parts = append(parts, r.renderFooter(baseIndex))
+	screen := strings.Join(parts, "\n")
+	if baseIndex == len(r.stack)-1 {
+		return screen
+	}
+	// Dialogs are drawn over a dimmed copy of the screen.
+	dimmed := r.theme.Dim.Render(ansi.Strip(screen))
+	return overlay(dimmed, r.top().View().Content, r.width, r.height)
+}
+
+func (r *Root) layoutWidth() int {
+	if r.width <= 0 {
+		return minimumWidth
+	}
+	return r.width
+}
+
+func (r *Root) layoutHeight() int {
+	if r.height <= 0 {
+		return minimumHeight
+	}
+	return r.height
+}
+
+// renderFooter draws the help for the focused area: the view's keys (or the
+// panel's), then the global ones. ? expands it to the full help.
+func (r *Root) renderFooter(index int) string {
+	viewKeys := []key.Binding{}
+	if provider, ok := r.stack[index].(helpProvider); ok {
+		viewKeys = provider.HelpKeys()
+	}
+	panelFocused := r.focus == focusSessions && r.showPanel(index)
+	if panelFocused {
+		viewKeys = r.panel.HelpKeys()
+	}
+	navigation := []key.Binding{keyUp, keyDown}
+	if !panelFocused {
+		if _, ok := r.stack[index].(filterable); ok {
+			navigation = append(navigation, keyFilter)
+		}
+		if index > 0 {
+			navigation = append(navigation, keyBack)
+		}
+	}
+	global := []key.Binding{}
+	if r.showPanel(index) {
+		focus := keyFocus
+		if panelFocused {
+			focus = bind("tab", "lista", "tab")
+		}
+		global = append(global, focus)
+	}
+	global = append(global, keyHelp, keyQuit)
+
+	width := r.layoutWidth()
+	if r.help.ShowAll {
+		global[len(global)-2] = bind("?", "cerrar ayuda", "?")
+		r.help.SetWidth(width)
+		return fitBlock(r.help.FullHelpView([][]key.Binding{navigation, viewKeys, global}), width)
+	}
+	short := append(append([]key.Binding{}, viewKeys...), global[:len(global)-2]...)
+	if !panelFocused {
+		if _, ok := r.stack[index].(filterable); ok {
+			short = append(short, keyFilter)
+		}
+	}
+	// "? ayuda" and "q salir" are pinned at the end so the way to the full
+	// help is always visible; the view's keys get the remaining width.
+	tail := renderHints(r.theme, "?", "ayuda", "q", "salir")
+	separator := r.theme.Muted.Render(" · ")
+	r.help.SetWidth(max(1, width-lipgloss.Width(separator+tail)))
+	footer := r.help.ShortHelpView(short)
+	if footer != "" {
+		footer += separator
+	}
+	footer += tail
+	return fitBlock(footer, r.layoutWidth())
 }
 
 func (r *Root) setStatus(level statusLevel, text string) {
-	r.status = status{text: text, level: level}
+	r.status = status{text: text, level: level, at: time.Now()}
+}
+
+// setProgress shows a status that stays until the operation reports back.
+func (r *Root) setProgress(text string) {
+	r.status = status{text: text, level: statusInfo, at: time.Now(), sticky: true}
 }
 
 // setMultilineStatus keeps the explicit line breaks of text and allows up to
-// maxMultilineStatus lines.
+// maxMultilineStatus lines. It does not expire, so commands can be copied.
 func (r *Root) setMultilineStatus(level statusLevel, text string) {
-	r.status = status{text: text, level: level, maxLines: maxMultilineStatus}
+	r.status = status{text: text, level: level, maxLines: maxMultilineStatus, at: time.Now(), sticky: true}
+}
+
+// expireStatus clears info and success messages after statusTTL.
+func (r *Root) expireStatus() {
+	if r.status.sticky || r.status.level == statusError || r.status.at.IsZero() {
+		return
+	}
+	if r.now.Sub(r.status.at) >= statusTTL {
+		r.status = status{}
+	}
 }
 
 // renderStatus wraps the status to the terminal width, keeps at most
-// maxStatusLines lines and colors it by level.
+// maxStatusLines lines and marks it with a glyph (and a color) by level.
 func (r *Root) renderStatus() string {
 	text := strings.TrimSpace(r.status.text)
 	if text == "" {
 		return ""
 	}
-	width := r.width
-	if width <= 0 {
-		width = minimumWidth
-	}
+	width := r.layoutWidth()
 	limit := maxStatusLines
 	if r.status.maxLines > 0 {
 		limit = r.status.maxLines
@@ -339,20 +527,19 @@ func (r *Root) renderStatus() string {
 			limit = max(maxStatusLines, min(limit, r.height/3))
 		}
 	}
-	lines := strings.Split(ansi.Wrap(text, width, ""), "\n")
+	glyph, style := "•", r.theme.Muted
+	switch r.status.level {
+	case statusSuccess:
+		glyph, style = "✓", r.theme.Success
+	case statusError:
+		glyph, style = "✗", r.theme.Danger
+	}
+	lines := strings.Split(ansi.Wrap(glyph+" "+text, width, ""), "\n")
 	if len(lines) > limit {
 		lines = lines[:limit]
 		lines[limit-1] = ansi.Truncate(lines[limit-1], width-1, "") + "…"
 	}
-	block := fitBlock(strings.Join(lines, "\n"), width)
-	style := r.theme.Muted
-	switch r.status.level {
-	case statusSuccess:
-		style = r.theme.Success
-	case statusError:
-		style = r.theme.Danger
-	}
-	return style.Render(block)
+	return style.Render(fitBlock(strings.Join(lines, "\n"), width))
 }
 
 func (r *Root) applyProcessEvent(event awscli.ProcessEvent) {
@@ -363,7 +550,7 @@ func (r *Root) applyProcessEvent(event awscli.ProcessEvent) {
 	switch {
 	case !event.Done:
 		if event.Message != "" {
-			r.setStatus(statusInfo, prefix+event.Message)
+			r.setProgress(prefix + event.Message)
 		}
 	case event.Err != nil:
 		r.setStatus(statusError, prefix+event.Err.Error())
@@ -395,39 +582,48 @@ func (r *Root) push(view tea.Model) tea.Cmd {
 	if r.width > 0 {
 		updated, cmd := view.Update(tea.WindowSizeMsg{Width: r.width, Height: r.height})
 		r.stack[len(r.stack)-1] = updated
+		r.layoutViews()
 		return tea.Batch(view.Init(), cmd)
 	}
 	return view.Init()
 }
 
-func (r *Root) sessionsHeight() int {
-	return max(4, min(8, r.height/3))
+// panelRows is how many session rows the panel shows.
+func (r *Root) panelRows() int {
+	return min(r.panel.Len(), max(1, min(6, r.layoutHeight()/5)))
 }
 
-func (r *Root) layoutViews() {
-	panelHeight := 0
-	if r.panelVisible {
-		r.panel.SetSize(max(1, r.width-2), r.sessionsHeight())
-		panelHeight = lipgloss.Height(r.panel.View().Content)
+// layoutViews sizes the panel and the base view's body from what the chrome
+// takes, and returns the body height.
+func (r *Root) layoutViews() int {
+	width, height := r.layoutWidth(), r.layoutHeight()
+	index := r.baseIndex()
+	// Header, the rule under it and the rule above the status and footer.
+	chrome := 3 + lipgloss.Height(r.renderFooter(index))
+	if r.showPanel(index) {
+		rows := r.panelRows()
+		r.panel.SetSize(width, rows+1)
+		chrome += rows + 2
 	}
-	statusHeight := 0
 	if line := r.renderStatus(); line != "" {
-		statusHeight = lipgloss.Height(line)
+		chrome += lipgloss.Height(line)
 	}
-	if host, ok := r.top().(panelHost); ok {
-		host.SetSize(r.width, max(1, r.height-panelHeight-statusHeight))
+	bodyHeight := max(1, height-chrome)
+	if view, ok := r.stack[index].(sizer); ok {
+		view.SetSize(width, bodyHeight)
 	}
+	return bodyHeight
 }
 
-func (r *Root) pop() tea.Cmd {
+func (r *Root) pop() {
 	if len(r.stack) == 1 {
-		return tea.Quit
+		// The base view stays; q (or ctrl+c) is the way out.
+		return
 	}
 	r.stack = r.stack[:len(r.stack)-1]
 	if view, ok := r.top().(resumable); ok {
 		view.Resume()
 	}
-	return nil
 }
 
 // resumable views reset transient state when they become the top view again.
@@ -448,22 +644,39 @@ func (r *Root) rethemeViews() {
 		}
 	}
 	r.panel.SetTheme(r.theme)
+	styleHelp(&r.help, r.theme)
 }
 
-// panelHost views show the sessions panel below them and are resized to
-// leave room for it.
-type panelHost interface{ SetSize(width, height int) }
+// sizer views receive the size of the body Root leaves them.
+type sizer interface{ SetSize(width, height int) }
+
+// panelHost views show the sessions panel below them.
+type panelHost interface{ hostsPanel() }
 
 // modalView views are drawn as a dialog over the view below them.
 type modalView interface{ isModal() }
 
-// filterable views report when the user is typing a filter, so Root does not
-// steal keys meant for it.
+// filterable views report when the user is typing (a filter or a form), so
+// Root does not steal keys meant for it.
 type filterable interface{ Filtering() bool }
 
-func (r *Root) isInstanceTop() bool {
-	_, ok := r.top().(*InstanceList)
-	return ok
+// crumbed views name their place in the header; metaProvider views add
+// metadata on its right.
+type crumbed interface{ Crumbs() []string }
+type metaProvider interface{ Meta() string }
+
+func viewCrumbs(view tea.Model) []string {
+	if named, ok := view.(crumbed); ok {
+		return named.Crumbs()
+	}
+	return nil
+}
+
+func viewMeta(view tea.Model) string {
+	if provider, ok := view.(metaProvider); ok {
+		return provider.Meta()
+	}
+	return ""
 }
 
 func (r *Root) isPanelHostTop() bool { return r.isPanelHostAt(len(r.stack) - 1) }
@@ -606,9 +819,6 @@ func (r *Root) addBookmark(bookmark appconfig.Bookmark) {
 		return
 	}
 	home := NewHomeView(r.theme, r.cfg.Bookmarks)
-	if r.width > 0 {
-		home.SetSize(r.width, r.height)
-	}
 	r.stack = append([]tea.Model{home}, r.stack...)
 }
 

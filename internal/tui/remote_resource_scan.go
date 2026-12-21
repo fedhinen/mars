@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/list"
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
@@ -38,6 +39,26 @@ func (i resourceItem) FilterValue() string {
 	return i.resource.Service + " " + i.resource.Name + " " + i.resource.Engine + " " + i.resource.Host
 }
 
+// resourceColumns are the widths of the resource table; the endpoint takes
+// the remaining space.
+type resourceColumns struct{ kind, name, engine, host, port int }
+
+func resourceColumnsFor(width int) resourceColumns {
+	columns := resourceColumns{kind: 12, name: 22, engine: 14, port: 5}
+	columns.host = flexWidth(width, 10, columns.kind, columns.name, columns.engine, columns.port)
+	return columns
+}
+
+func (c resourceColumns) cells(kind, name, engine, host, port string, text, muted lipgloss.Style) []cell {
+	return []cell{
+		{text: kind, width: c.kind, style: muted},
+		{text: name, width: c.name, style: text},
+		{text: engine, width: c.engine, style: muted},
+		{text: host, width: c.host, style: text},
+		{text: port, width: c.port, style: muted, right: true},
+	}
+}
+
 type resourceDelegate struct{ theme theme.Theme }
 
 func (d resourceDelegate) Height() int                         { return 1 }
@@ -48,24 +69,18 @@ func (d resourceDelegate) Render(w io.Writer, m list.Model, index int, raw list.
 	if !ok {
 		return
 	}
+	selected := index == m.Index()
 	if item.other {
-		line := " " + d.theme.Header.Render("▸ "+otherHostLabel)
-		if index == m.Index() {
-			line = d.theme.Selected.Render(line)
-		}
-		fmt.Fprint(w, line)
+		fmt.Fprint(w, renderRow(d.theme, m.Width(), selected,
+			cell{text: "+ " + otherHostLabel, width: flexWidth(m.Width(), 1), style: d.theme.Strong},
+		))
 		return
 	}
 	resource := item.resource
-	line := fmt.Sprintf(
-		" %-13s %-24s %-16s %-28s %5d",
-		fit(resource.Service, 13), fit(resource.Name, 24), fit(resource.Engine, 16),
-		fit(resource.Host, 28), resource.Port,
-	)
-	if index == m.Index() {
-		line = d.theme.Selected.Render(line)
-	}
-	fmt.Fprint(w, line)
+	fmt.Fprint(w, renderRow(d.theme, m.Width(), selected, resourceColumnsFor(m.Width()).cells(
+		resource.Service, resource.Name, resource.Engine, resource.Host, strconv.Itoa(resource.Port),
+		d.theme.Text, d.theme.Muted,
+	)...))
 }
 
 type RemoteResourceScan struct {
@@ -104,33 +119,21 @@ func NewRemoteResourceScan(
 	region string,
 	targets []appconfig.Target,
 ) *RemoteResourceScan {
-	model := list.New([]list.Item{}, resourceDelegate{theme: palette}, 1, 1)
-	model.SetShowTitle(false)
-	model.SetShowStatusBar(false)
-	model.SetShowHelp(false)
-	model.SetFilteringEnabled(true)
-	model.Styles.Filter.Focused.Prompt = palette.Header
-	model.Styles.Filter.Blurred.Prompt = palette.Header
-	model.Styles.Filter.Focused.Text = palette.Input
-	model.Styles.Filter.Blurred.Text = palette.Input
-	model.Styles.Filter.Cursor.Color = palette.Input.GetForeground()
-	model.DisableQuitKeybindings()
+	model := newCompactList(palette, resourceDelegate{theme: palette})
 	input := newPortInput("local", "", palette)
 	host := textinput.New()
 	host.Placeholder = "db.internal"
 	host.CharLimit = 253
 	host.SetWidth(40)
-	styles := host.Styles()
-	styles.Focused.Text = palette.Input
-	styles.Focused.Prompt = palette.Input
-	host.SetStyles(styles)
+	host.Prompt = ""
+	host.SetStyles(inputStyles(host, palette))
 	return &RemoteResourceScan{
 		ctx: ctx, inventory: inventory, cache: store, theme: palette,
 		instance: instance, profile: profile, region: region, list: model,
 		localPort: input, targets: targets, otherHost: host,
 		otherPort:  newPortInput("remoto", "", palette),
 		otherLocal: newPortInput("= remoto", "", palette),
-		spinner:    spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(palette.Header)),
+		spinner:    newSpinner(palette),
 		loading:    true,
 	}
 }
@@ -146,40 +149,49 @@ func (m *RemoteResourceScan) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.warnings = value.result.Warnings
 		cmd := m.list.SetItems(m.items(value.result.Hosts))
 		m.suggestPort()
+		m.layout()
 		return m, cmd
 	case sessionStartFailed:
 		m.err = value.err.Error()
+		m.layout()
 		return m, nil
 	case spinner.TickMsg:
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(value)
 		return m, cmd
 	case tea.WindowSizeMsg:
-		m.width, m.height = value.Width, value.Height
-		m.list.SetSize(max(1, value.Width-2), max(1, value.Height-4))
+		m.SetSize(value.Width, value.Height)
 	case tea.KeyPressMsg:
 		if m.otherForm {
 			return m.updateOtherForm(value)
 		}
-		if value.String() == "esc" {
-			if m.list.SettingFilter() {
-				break
-			}
-			return m, func() tea.Msg { return popRequested{} }
+		if m.list.SettingFilter() {
+			break
 		}
-		if value.String() == "ctrl+r" && !m.focusPort {
+		switch {
+		case key.Matches(value, keyBack):
+			switch {
+			case m.focusPort:
+				m.focusPort = false
+				m.localPort.Blur()
+				m.suggestPort()
+			case m.list.IsFiltered():
+				m.list.ResetFilter()
+			default:
+				return m, func() tea.Msg { return popRequested{} }
+			}
+			return m, nil
+		case key.Matches(value, keyRefresh) && !m.focusPort:
 			m.loading = true
 			return m, tea.Batch(m.spinner.Tick, m.load(true))
-		}
-		if value.String() == "tab" && !m.list.SettingFilter() {
+		case value.String() == "tab":
 			m.focusPort = !m.focusPort
 			if m.focusPort {
 				return m, m.localPort.Focus()
 			}
 			m.localPort.Blur()
 			return m, nil
-		}
-		if value.String() == "enter" && !m.list.SettingFilter() {
+		case value.String() == "enter":
 			if item, ok := m.list.SelectedItem().(resourceItem); ok && item.other {
 				return m, m.openOtherForm()
 			}
@@ -200,52 +212,94 @@ func (m *RemoteResourceScan) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m *RemoteResourceScan) View() tea.View {
-	title := fmt.Sprintf(
-		"recursos alcanzables desde %s (%s)", m.instance.ID, displayInstance(m.instance),
-	)
-	body := ""
-	if m.loading {
-		body = m.spinner.View() + " explorando RDS/Aurora, ElastiCache, DocumentDB y Amazon MQ…"
-	} else {
-		header := " tipo          nombre                   engine           endpoint                     puerto"
-		body = lipgloss.JoinVertical(lipgloss.Left, m.theme.Muted.Render(header), m.list.View())
-	}
-	if m.otherForm {
-		body = lipgloss.JoinVertical(
-			lipgloss.Left,
-			m.theme.Header.Render(otherHostLabel),
-			"host:          "+m.otherHost.View(),
-			"puerto remoto: "+m.otherPort.View(),
-			"puerto local:  "+m.otherLocal.View(),
-		)
-	}
-	footer := "puerto local: [ " + m.localPort.View() + " ]  (sugerido = puerto remoto)"
-	if m.otherForm {
-		footer = ""
-	}
+// messages are the warning and error lines shown under the port field.
+func (m *RemoteResourceScan) messages() []string {
+	lines := []string{}
 	if len(m.warnings) > 0 {
-		footer += "\n" + m.theme.Warning.Render(fmt.Sprintf("%d consultas AWS fallaron", len(m.warnings)))
+		text := fmt.Sprintf("! %d consultas AWS fallaron: %s", len(m.warnings), m.warnings[0])
+		if len(m.warnings) == 1 {
+			text = "! 1 consulta AWS falló: " + m.warnings[0]
+		}
+		lines = append(lines, "  "+m.theme.Warning.Render(text))
 	}
 	if m.err != "" {
-		footer += "\n" + m.theme.Danger.Render(m.err)
+		lines = append(lines, "  "+m.theme.Danger.Render("✗ "+m.err))
 	}
-	help := "[enter] iniciar forwarding  [tab] editar puerto  [/] filtro  [esc] volver"
+	return lines
+}
+
+// layout gives the list the lines left by the column header, the port field
+// and the messages.
+func (m *RemoteResourceScan) layout() {
+	// The column header, a blank line and the port field.
+	reserved := 3 + len(m.messages())
+	m.list.SetSize(max(1, m.width), max(1, m.height-reserved))
+}
+
+func (m *RemoteResourceScan) View() tea.View {
 	if m.otherForm {
-		help = "[enter] iniciar forwarding  [tab] cambiar campo  [esc] volver a la lista"
+		inputs := m.otherInputs()
+		lines := []string{"", "  " + m.theme.Strong.Render(otherHostLabel), ""}
+		for index, label := range []string{"host         ", "puerto remoto", "puerto local "} {
+			lines = append(lines, formLabel(m.theme, label, m.otherFocus == index)+"  "+inputs[index].View())
+		}
+		lines = append(lines, "", "  "+m.theme.Muted.Render("puerto local vacío = mismo que el remoto"))
+		lines = append(lines, m.messages()...)
+		return tea.NewView(strings.Join(lines, "\n"))
 	}
-	footer = strings.TrimPrefix(footer+"\n"+m.theme.HelpBar.Render(help), "\n")
-	content := lipgloss.JoinVertical(lipgloss.Left, m.theme.Header.Render(title), body, footer)
-	content = fitBlock(content, max(1, m.width-2))
-	if m.theme.Plain {
-		return tea.NewView(content)
+	if m.loading {
+		return tea.NewView(stateBody(m.theme.Muted,
+			m.spinner.View()+" explorando RDS/Aurora, ElastiCache, DocumentDB y Amazon MQ…"))
 	}
-	return tea.NewView(m.theme.Border.Width(max(1, m.width-2)).Render(content))
+	header := renderRow(m.theme, m.list.Width(), false, resourceColumnsFor(m.list.Width()).cells(
+		"tipo", "nombre", "engine", "endpoint", "puerto", m.theme.Muted, m.theme.Muted,
+	)...)
+	port := formLabel(m.theme, "puerto local", m.focusPort) + "  " + m.localPort.View()
+	if !m.focusPort {
+		port += m.theme.Muted.Render("  tab para cambiarlo")
+	}
+	filter, rows := splitListView(m.list)
+	lines := append([]string{filter, header, rows, "", port}, m.messages()...)
+	return tea.NewView(strings.Join(lines, "\n"))
+}
+
+func (m *RemoteResourceScan) SetSize(width, height int) {
+	m.width, m.height = width, height
+	m.layout()
 }
 
 func (m *RemoteResourceScan) SetTheme(value theme.Theme) {
 	m.theme = value
 	m.list.SetDelegate(resourceDelegate{theme: value})
+	styleCompactList(&m.list, value)
+	m.spinner.Style = value.Accent
+}
+
+func (m *RemoteResourceScan) Crumbs() []string {
+	return []string{m.profile, m.region, displayInstance(m.instance), "recursos"}
+}
+
+func (m *RemoteResourceScan) Meta() string {
+	if m.otherForm || m.loading {
+		return ""
+	}
+	return listMeta(m.list)
+}
+
+func (m *RemoteResourceScan) HelpKeys() []key.Binding {
+	switch {
+	case m.otherForm:
+		return []key.Binding{enterKey("iniciar"), bind("tab", "siguiente campo", "tab"), bind("esc", "volver a la lista", "esc")}
+	case m.focusPort:
+		return []key.Binding{enterKey("iniciar"), bind("tab", "volver a la lista", "tab")}
+	}
+	return []key.Binding{enterKey("iniciar"), bind("tab", "puerto local", "tab"), keyRefresh}
+}
+
+// Filtering reports whether the user is typing (filter or form fields), so
+// global shortcuts stay out of the way.
+func (m *RemoteResourceScan) Filtering() bool {
+	return m.list.SettingFilter() || m.otherForm || m.focusPort
 }
 
 // items lists the discovered resources, then the configured targets, then
@@ -281,6 +335,7 @@ func (m *RemoteResourceScan) updateOtherForm(msg tea.KeyPressMsg) (tea.Model, te
 	switch msg.String() {
 	case "esc":
 		m.otherForm, m.err = false, ""
+		m.layout()
 		for _, input := range inputs {
 			input.Blur()
 		}
@@ -306,7 +361,7 @@ func (m *RemoteResourceScan) updateOtherForm(msg tea.KeyPressMsg) (tea.Model, te
 func (m *RemoteResourceScan) startOther() tea.Cmd {
 	host := strings.TrimSpace(m.otherHost.Value())
 	if host == "" || strings.ContainsAny(host, " \t") {
-		m.err = "Escribe un host válido"
+		m.err = "Escribe un host válido (sin espacios)"
 		return nil
 	}
 	remote, err := parsePort(m.otherPort.Value())
@@ -347,7 +402,8 @@ func (m *RemoteResourceScan) start() tea.Cmd {
 	}
 	local, err := parsePort(m.localPort.Value())
 	if err != nil {
-		m.err = err.Error()
+		m.err = "El puerto local debe estar entre 1 y 65535"
+		m.layout()
 		return nil
 	}
 	return m.request(item.resource.Host, item.resource.Port, local)

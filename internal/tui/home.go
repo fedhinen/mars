@@ -4,14 +4,14 @@ import (
 	"fmt"
 	"io"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	appconfig "github.com/fedhinen/mars/internal/config"
 	"github.com/fedhinen/mars/internal/theme"
 )
 
-const homeHelp = "[enter] abrir  [/] filtro  [Tab] sesiones  [q] salir"
+const exploreLabel = "Explorar perfiles AWS…"
 
 // homeItem is either the "explore AWS profiles" entry (bookmark == nil) or a
 // configured bookmark.
@@ -19,9 +19,10 @@ type homeItem struct{ bookmark *appconfig.Bookmark }
 
 func (i homeItem) FilterValue() string {
 	if i.bookmark == nil {
-		return "Explorar perfiles AWS"
+		return exploreLabel
 	}
-	return bookmarkHomeLabel(*i.bookmark)
+	kind, target := bookmarkColumns(*i.bookmark)
+	return i.bookmark.Name + " " + kind + " " + target + " " + i.bookmark.Profile + " " + i.bookmark.Region
 }
 
 type homeDelegate struct{ theme theme.Theme }
@@ -34,35 +35,64 @@ func (d homeDelegate) Render(w io.Writer, m list.Model, index int, raw list.Item
 	if !ok {
 		return
 	}
-	line := " " + d.theme.Header.Render("▸ Explorar perfiles AWS…")
-	if item.bookmark != nil {
-		line = " ★ " + bookmarkHomeLabel(*item.bookmark)
+	selected := index == m.Index()
+	if item.bookmark == nil {
+		fmt.Fprint(w, renderRow(d.theme, m.Width(), selected,
+			cell{text: "+", width: 1, style: d.theme.Accent},
+			cell{text: exploreLabel, width: flexWidth(m.Width(), 1, 1), style: d.theme.Strong},
+		))
+		return
 	}
-	if index == m.Index() {
-		line = d.theme.Selected.Render(line)
+	bookmark := *item.bookmark
+	kind, target := bookmarkColumns(bookmark)
+	nameWidth, kindWidth := 22, 12
+	cells := []cell{
+		{text: "★", width: 1, style: d.theme.Muted},
+		{text: bookmark.Name, width: nameWidth},
+		{text: kind, width: kindWidth, style: d.theme.Muted},
 	}
-	fmt.Fprint(w, line)
+	if m.Width() >= 100 {
+		scopeWidth := 24
+		targetWidth := flexWidth(m.Width(), 10, 1, nameWidth, kindWidth, scopeWidth)
+		cells = append(cells,
+			cell{text: target, width: targetWidth},
+			cell{text: bookmark.Profile + " / " + bookmark.Region, width: scopeWidth, style: d.theme.Muted, right: true},
+		)
+	} else {
+		cells = append(cells, cell{text: target, width: flexWidth(m.Width(), 10, 1, nameWidth, kindWidth)})
+	}
+	fmt.Fprint(w, renderRow(d.theme, m.Width(), selected, cells...))
 }
 
-// bookmarkHomeLabel reuses Bookmark.Label for simple bookmarks and summarizes
-// multi-tunnel bookmarks by their tunnel count.
-func bookmarkHomeLabel(bookmark appconfig.Bookmark) string {
-	if len(bookmark.Tunnels) == 0 {
-		return bookmark.Label()
-	}
+// bookmarkColumns describes a bookmark as a short kind and its target.
+// Multi-tunnel bookmarks are summarized by their tunnel count.
+func bookmarkColumns(bookmark appconfig.Bookmark) (string, string) {
 	instance := bookmark.InstanceName
 	if instance == "" {
 		instance = bookmark.InstanceID
 	}
-	tunnels := "túneles"
-	if len(bookmark.Tunnels) == 1 {
-		tunnels = "túnel"
+	if count := len(bookmark.Tunnels); count > 0 {
+		noun := "túneles"
+		if count == 1 {
+			noun = "túnel"
+		}
+		return fmt.Sprintf("%d %s", count, noun), "via " + instance
 	}
-	return fmt.Sprintf("%-20s %d %-10s via %s", bookmark.Name, len(bookmark.Tunnels), tunnels, instance)
+	switch bookmark.Type {
+	case appconfig.SessionTypeShell:
+		return "shell", instance
+	case appconfig.SessionTypeForward:
+		return "port-fwd", fmt.Sprintf("localhost:%d → %s:%d", bookmark.LocalPort, instance, bookmark.RemotePort)
+	case appconfig.SessionTypeRemoteHost:
+		return "host remoto", fmt.Sprintf(
+			"localhost:%d → %s:%d via %s", bookmark.LocalPort, bookmark.Host, bookmark.RemotePort, instance,
+		)
+	}
+	return string(bookmark.Type), instance
 }
 
 // HomeView is the base view when bookmarks are configured: it lists them
-// next to an entry that opens the dynamic AWS profile explorer.
+// after an entry that opens the dynamic AWS profile explorer.
 type HomeView struct {
 	theme  theme.Theme
 	list   list.Model
@@ -71,19 +101,7 @@ type HomeView struct {
 }
 
 func NewHomeView(palette theme.Theme, bookmarks []appconfig.Bookmark) *HomeView {
-	model := list.New([]list.Item{}, homeDelegate{theme: palette}, 1, 1)
-	model.SetShowTitle(false)
-	model.SetShowStatusBar(false)
-	model.SetShowPagination(false)
-	model.SetShowHelp(false)
-	model.SetFilteringEnabled(true)
-	model.Styles.Filter.Focused.Prompt = palette.Header
-	model.Styles.Filter.Blurred.Prompt = palette.Header
-	model.Styles.Filter.Focused.Text = palette.Input
-	model.Styles.Filter.Blurred.Text = palette.Input
-	model.Styles.Filter.Cursor.Color = palette.Input.GetForeground()
-	model.DisableQuitKeybindings()
-	view := &HomeView{theme: palette, list: model}
+	view := &HomeView{theme: palette, list: newCompactList(palette, homeDelegate{theme: palette})}
 	view.SetBookmarks(bookmarks)
 	return view
 }
@@ -102,19 +120,14 @@ func (m *HomeView) SetBookmarks(bookmarks []appconfig.Bookmark) {
 func (m *HomeView) Init() tea.Cmd { return nil }
 
 func (m *HomeView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch value := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.SetSize(value.Width, value.Height)
-	case tea.KeyPressMsg:
-		if m.list.SettingFilter() {
-			break
-		}
-		switch value.String() {
-		case "esc", "q":
-			if value.String() == "esc" && m.list.IsFiltered() {
-				break
+	if press, ok := msg.(tea.KeyPressMsg); ok && !m.list.SettingFilter() {
+		switch press.String() {
+		case "esc":
+			// The home view is the base: esc only clears an applied filter.
+			if m.list.IsFiltered() {
+				m.list.ResetFilter()
 			}
-			return m, tea.Quit
+			return m, nil
 		case "enter":
 			item, ok := m.list.SelectedItem().(homeItem)
 			if !ok {
@@ -133,26 +146,28 @@ func (m *HomeView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *HomeView) View() tea.View {
-	header := m.theme.Header.Render("mars │ bookmarks")
-	content := lipgloss.JoinVertical(lipgloss.Left, header, m.list.View(), m.theme.HelpBar.Render(homeHelp))
-	content = fitBlock(content, max(1, m.width-2))
-	if m.theme.Plain {
-		return tea.NewView(content)
-	}
-	return tea.NewView(m.theme.Border.Width(max(1, m.width-2)).Render(content))
+	return tea.NewView(m.list.View())
 }
 
 func (m *HomeView) SetSize(width, height int) {
 	m.width, m.height = width, height
-	headerHeight := lipgloss.Height(m.theme.Header.Render("mars │ bookmarks"))
-	helpHeight := lipgloss.Height(m.theme.HelpBar.Render(homeHelp))
-	m.list.SetSize(max(1, width-2), max(1, height-headerHeight-helpHeight-2))
+	m.list.SetSize(max(1, width), max(1, height))
 }
 
 func (m *HomeView) SetTheme(value theme.Theme) {
 	m.theme = value
 	m.list.SetDelegate(homeDelegate{theme: value})
+	styleCompactList(&m.list, value)
 }
+
+func (m *HomeView) Crumbs() []string { return []string{"bookmarks"} }
+func (m *HomeView) Meta() string     { return listMeta(m.list) }
+
+func (m *HomeView) HelpKeys() []key.Binding {
+	return []key.Binding{enterKey("abrir")}
+}
+
+func (m *HomeView) hostsPanel() {}
 
 // Filtering reports whether the user is typing a filter, so global shortcuts
 // stay out of the way.

@@ -55,15 +55,15 @@ func TestSuggestBookmarkName(t *testing.T) {
 	}
 }
 
-func TestBOpensBookmarkModalOnlyWithPanelVisible(t *testing.T) {
+func TestBOpensBookmarkModalOnlyWithSessionsFocused(t *testing.T) {
 	t.Parallel()
 	root, _ := newSavingRoot(t, appconfig.Config{Bookmarks: []appconfig.Bookmark{stackBookmark()}})
 	root.panel.Add(forwardSession(), "bastion", "")
 	pressB(root)
 	if _, ok := root.top().(*BookmarkNameInput); ok {
-		t.Fatal("b opened the modal with the panel hidden")
+		t.Fatal("b opened the modal without the sessions focus")
 	}
-	root.panelVisible = true
+	root.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	pressB(root)
 	modal, ok := root.top().(*BookmarkNameInput)
 	if !ok {
@@ -73,7 +73,7 @@ func TestBOpensBookmarkModalOnlyWithPanelVisible(t *testing.T) {
 		t.Fatalf("suggested name = %q", got)
 	}
 	view := root.render()
-	if !strings.Contains(view, "Guardar sesión como bookmark") || !strings.Contains(view, "sesiones activas") {
+	if !strings.Contains(view, "Guardar sesión como bookmark") || !strings.Contains(view, "sesiones (1)") {
 		t.Fatalf("modal not drawn over the panel host:\n%s", view)
 	}
 	_, cmd := root.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -87,7 +87,7 @@ func TestBookmarkModalRejectsDuplicateName(t *testing.T) {
 	t.Parallel()
 	root, _ := newSavingRoot(t, appconfig.Config{Bookmarks: []appconfig.Bookmark{stackBookmark()}})
 	root.panel.Add(forwardSession(), "bastion", "")
-	root.panelVisible = true
+	root.setFocus(focusSessions)
 	pressB(root)
 	modal := root.top().(*BookmarkNameInput)
 	modal.name.SetValue("stack-dev")
@@ -103,7 +103,7 @@ func TestSavingBookmarkWritesConfigAndUpdatesHome(t *testing.T) {
 	t.Parallel()
 	root, path := newSavingRoot(t, appconfig.Config{Bookmarks: []appconfig.Bookmark{stackBookmark()}})
 	root.panel.Add(forwardSession(), "bastion", "")
-	root.panelVisible = true
+	root.setFocus(focusSessions)
 	pressB(root)
 	_, cmd := root.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	request, ok := cmd().(bookmarkSaveRequested)
