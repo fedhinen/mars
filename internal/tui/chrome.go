@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/list"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/fedhinen/mars/internal/logo"
 	"github.com/fedhinen/mars/internal/theme"
 )
 
@@ -103,6 +104,21 @@ func renderHeader(t theme.Theme, width int, crumbs []string, meta string) string
 		return ansi.Truncate(left+"  "+right, width, "…")
 	}
 	return left + strings.Repeat(" ", gap) + right
+}
+
+// logoBlockHeight is the height of renderLogo: a blank line, then the mark.
+const logoBlockHeight = logo.Height + 1
+
+// renderLogo draws the mars mark with its name, for the start screens. It
+// ends with a newline; the space below comes from the content that follows
+// (a state body's leading blank line, or a list's filter line).
+func renderLogo(t theme.Theme) string {
+	banner := logo.Banner(t.Planet, t.Moon, t.Strong.Render(appName), t.Muted.Render("sesiones de AWS Systems Manager"))
+	lines := strings.Split(banner, "\n")
+	for index, line := range lines {
+		lines[index] = "  " + line
+	}
+	return "\n" + strings.Join(lines, "\n") + "\n"
 }
 
 func renderRule(t theme.Theme, width int) string {

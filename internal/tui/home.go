@@ -98,6 +98,8 @@ type HomeView struct {
 	list   list.Model
 	width  int
 	height int
+	// showLogo is set when the body has room for the logo above every row.
+	showLogo bool
 }
 
 func NewHomeView(palette theme.Theme, bookmarks []appconfig.Bookmark) *HomeView {
@@ -115,6 +117,7 @@ func (m *HomeView) SetBookmarks(bookmarks []appconfig.Bookmark) {
 		items = append(items, homeItem{bookmark: &bookmark})
 	}
 	m.list.SetItems(items)
+	m.layout()
 }
 
 func (m *HomeView) Init() tea.Cmd { return nil }
@@ -146,12 +149,26 @@ func (m *HomeView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *HomeView) View() tea.View {
+	if m.showLogo {
+		return tea.NewView(renderLogo(m.theme) + m.list.View())
+	}
 	return tea.NewView(m.list.View())
 }
 
 func (m *HomeView) SetSize(width, height int) {
 	m.width, m.height = width, height
-	m.list.SetSize(max(1, width), max(1, height))
+	m.layout()
+}
+
+// layout shows the logo only when the list still fits whole below it
+// (its filter line plus every row), so it never pushes items to a new page.
+func (m *HomeView) layout() {
+	listHeight := m.height - logoBlockHeight
+	m.showLogo = listHeight >= len(m.list.Items())+1
+	if !m.showLogo {
+		listHeight = m.height
+	}
+	m.list.SetSize(max(1, m.width), max(1, listHeight))
 }
 
 func (m *HomeView) SetTheme(value theme.Theme) {

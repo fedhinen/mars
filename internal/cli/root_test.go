@@ -9,6 +9,7 @@ import (
 
 	appaws "github.com/fedhinen/mars/internal/aws"
 	appconfig "github.com/fedhinen/mars/internal/config"
+	appversion "github.com/fedhinen/mars/internal/version"
 )
 
 type fakeInventory struct {
@@ -141,5 +142,24 @@ func TestApplicationRunBookmarkGroupDryRun(t *testing.T) {
 	}
 	if got := strings.Count(output.String(), "aws ssm start-session"); got != 2 {
 		t.Fatalf("group dry-run commands = %d, want 2: %q", got, output.String())
+	}
+}
+
+func TestVersionPrintsPlainLogoWhenRedirected(t *testing.T) {
+	cmd := NewRootCommand()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--version"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if strings.Contains(got, "\x1b") {
+		t.Fatalf("redirected version has escape codes: %q", got)
+	}
+	for _, want := range []string{"▟█▙", "mars", "versión " + appversion.Version} {
+		if !strings.Contains(got, want) {
+			t.Errorf("version output missing %q:\n%s", want, got)
+		}
 	}
 }

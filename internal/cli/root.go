@@ -82,6 +82,7 @@ func NewRootCommand() *cobra.Command {
 			return app.run(cmd.Context())
 		},
 	}
+	cmd.SetVersionTemplate(versionTemplate)
 	cmd.SetIn(os.Stdin)
 	cmd.SetOut(os.Stdout)
 	cmd.SetErr(os.Stderr)

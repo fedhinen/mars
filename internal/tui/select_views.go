@@ -162,7 +162,13 @@ func (m *ProfileSelect) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *ProfileSelect) View() tea.View {
-	return tea.NewView(m.body("leyendo ~/.aws/config…"))
+	body := m.body("leyendo ~/.aws/config…")
+	if m.loading {
+		// Profiles load at startup, so the loading state doubles as the
+		// start screen.
+		body = renderLogo(m.theme) + body
+	}
+	return tea.NewView(body)
 }
 
 func (m *ProfileSelect) SetSize(width, height int)  { m.list.SetSize(max(1, width), max(1, height)) }

@@ -1,4 +1,9 @@
-# mars
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/mars-horizontal-dark.svg">
+    <img alt="mars" src="assets/logo/mars-horizontal.svg" height="64">
+  </picture>
+</h1>
 
 Interactive CLI for opening AWS Systems Manager sessions without remembering the
 full `aws ssm start-session` syntax.
@@ -32,6 +37,13 @@ To print the embedded version:
 
 ```sh
 ./mars --version
+```
+
+```text
+  ▄▄▄ ▟█▙
+▗████▙▝▀▘   mars
+████████    versión dev
+▝▀████▀▘
 ```
 
 Unreleased local builds report `dev`. Stable release binaries are published

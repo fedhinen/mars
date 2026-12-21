@@ -45,6 +45,10 @@ type Theme struct {
 	Border lipgloss.Style
 	// Input is the text typed into fields.
 	Input lipgloss.Style
+	// Planet and Moon color the two bodies of the logo mark, with the
+	// palette in assets/logo: rust for the planet, ink for Phobos.
+	Planet lipgloss.Style
+	Moon   lipgloss.Style
 
 	Plain   bool
 	Profile colorprofile.Profile
@@ -88,6 +92,8 @@ func New(out io.Writer, env []string, noColor, dark bool) Theme {
 	warning := adaptive(lipgloss.Color("#8A6D00"), lipgloss.Color("#E5C100"))
 	border := adaptive(lipgloss.Color("#8A8A8A"), lipgloss.Color("#626262"))
 	dim := adaptive(lipgloss.Color("#B8B8B8"), lipgloss.Color("#4A4A4A"))
+	planet := adaptive(lipgloss.Color("#C2410C"), lipgloss.Color("#F0703A"))
+	moon := adaptive(lipgloss.Color("#1C1C1C"), lipgloss.Color("#ECECEC"))
 
 	return Theme{
 		Text:        lipgloss.NewStyle(),
@@ -105,6 +111,8 @@ func New(out io.Writer, env []string, noColor, dark bool) Theme {
 		Dim:         lipgloss.NewStyle().Foreground(dim),
 		Border:      lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border),
 		Input:       lipgloss.NewStyle().Foreground(accent),
+		Planet:      lipgloss.NewStyle().Foreground(planet),
+		Moon:        lipgloss.NewStyle().Foreground(moon),
 		Profile:     profile,
 	}
 }

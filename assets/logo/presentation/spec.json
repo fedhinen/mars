@@ -1,0 +1,30 @@
+{
+  "brand": "mars",
+  "tagline": "Sesiones SSM sin recordar la sintaxis",
+  "brief": "CLI/TUI para abrir sesiones y túneles de AWS Systems Manager. Debe sentirse mínima, rápida y precisa; vive en README, terminal, GitHub y releases.",
+  "adjectives": ["mínima", "rápida", "precisa", "nativa de terminal"],
+  "criteria": "Reconocible a 16 px, funciona en un color y en negativo, distinta del azul/nube genérico de herramientas AWS.",
+  "industry": "software",
+  "brand_color": "#C2410C",
+  "greyscale": false,
+  "designer": "mars",
+  "round": 2,
+  "concepts": [
+    {
+      "name": "Órbita",
+      "symbol": "../mars-symbol.svg",
+      "lockup": "../mars-horizontal.svg",
+      "symbol_on_tile": "../mars-symbol-dark.svg",
+      "lockup_on_dark": "../mars-horizontal-dark.svg",
+      "tile_color": "#1C1C1C",
+      "idea": "Marte y Phobos: dos extremos —local y remoto— unidos por una sola conexión.",
+      "rationale": [
+        "La luna 'muerde' el planeta con un hueco limpio: dos cuerpos, una pieza",
+        "Óxido marciano: se aparta del azul y naranja de AWS",
+        "Logotipo geométrico con remates planos, construido a mano (sin fuentes con licencia)"
+      ]
+    }
+  ],
+  "recommendation": "Órbita — versión final aprobada.",
+  "next_steps": ["Añadir el logo al README", "Usar el ícono como avatar del repo y en releases"]
+}

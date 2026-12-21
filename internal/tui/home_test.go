@@ -202,3 +202,42 @@ func TestPanelKeysIgnoredWhileFiltering(t *testing.T) {
 		t.Fatal("typing x in the filter killed a session")
 	}
 }
+
+func TestHomeShowsLogoOnlyWhenEveryRowFits(t *testing.T) {
+	t.Parallel()
+	root := newBookmarkRoot(t, false)
+	root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	view := root.render()
+	if !strings.Contains(view, "sesiones de AWS Systems Manager") {
+		t.Fatalf("logo missing from home at 80x24:\n%s", view)
+	}
+	if height := lipgloss.Height(view); height > 24 {
+		t.Fatalf("rendered height = %d, want <= 24", height)
+	}
+
+	home := root.top().(*HomeView)
+	bookmarks := make([]appconfig.Bookmark, 15)
+	for index := range bookmarks {
+		bookmarks[index] = appconfig.Bookmark{
+			Name: "b" + string(rune('a'+index)), Type: appconfig.SessionTypeShell,
+			Profile: "dev", Region: "us-east-1", InstanceID: "i-001",
+		}
+	}
+	home.SetBookmarks(bookmarks)
+	content := home.View().Content
+	if strings.Contains(content, "sesiones de AWS Systems Manager") {
+		t.Fatal("logo shown although it pushes bookmarks to another page")
+	}
+	if !strings.Contains(content, "bo") {
+		t.Fatalf("last bookmark not visible:\n%s", content)
+	}
+}
+
+func TestProfileLoadingShowsLogo(t *testing.T) {
+	t.Parallel()
+	root := newTestRoot(t)
+	root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if view := root.render(); !strings.Contains(view, "sesiones de AWS Systems Manager") {
+		t.Fatalf("logo missing while profiles load:\n%s", view)
+	}
+}
